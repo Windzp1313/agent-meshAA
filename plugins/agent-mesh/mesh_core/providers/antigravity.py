@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..efforts import resolve_effort
 from ..discovery import ag_bridge_request, ag_bridge_url
 from ..security import assert_within_dir, validate_conversation_id
 from ..storage import CONVS_FILE, StateLock, load_json_file, save_json_file, utc_now
@@ -252,13 +253,15 @@ class AntigravityAdapter(ProviderAdapter):
     ) -> dict[str, Any]:
         target_project_id = str(collab.get("project_id") or "")
         chosen_model = str(model or collab.get("model") or "").strip() or None
+        thinking = collab.get("thinking_level") or ""
+        wire_model = resolve_effort("antigravity", chosen_model, thinking) or chosen_model
         payload = {
             "prompt": prompt,
             "title": title,
             "project_id": target_project_id,
             "project": proj["key"],
             "project_dir": proj.get("workspace_path") or project_dir or None,
-            "model": chosen_model,
+            "model": wire_model,
             "profile": profile,
         }
         res = ag_bridge_request("POST", "/conversations", body=payload, timeout=70)
@@ -283,6 +286,7 @@ class AntigravityAdapter(ProviderAdapter):
                     "workspace_path": proj.get("workspace_path") or "",
                     "title": title or f"{proj['display_name']} · Antigravity",
                     "model": chosen_model,
+                    "thinking_level": thinking,
                     "created_at": now,
                     "updated_at": now,
                     "status": "running" if res.get("ok") else "error",
@@ -316,11 +320,21 @@ class AntigravityAdapter(ProviderAdapter):
         cid = validate_conversation_id(conversation_id)
         tpath = default_ag_transcript_path(cid)
         pre_step = read_ag_transcript_summary(tpath, last_n=1, include_full_latest=False).get("last_step_index", -1)
+        override = {}
+        if rec.get("_override_model"):
+            health = ag_bridge_request("GET", "/health", timeout=2) or {}
+            if not health.get("supports_followup_model"):
+                raise RuntimeError("Update and restart the Agent Mesh Sidecar to switch models in an existing chat.")
+            wire_model = resolve_effort("antigravity", rec.get("model"), rec.get("thinking_level"))
+            override["model"] = wire_model or rec.get("model")
+            if not override["model"]:
+                raise ValueError("Select an explicit Antigravity model for this change.")
         res = ag_bridge_request(
             "POST",
             f"/conversations/{cid}/messages",
             body={
                 "message": message,
+                **override,
                 "title": title,
                 "project_dir": rec.get("workspace_path") or rec.get("host_workspace") or project_dir,
             },

@@ -1,6 +1,8 @@
+import { desktopEffort, desktopModel, populateDesktopSettings, syncApiCollaboratorEffort, syncClaudeModes, syncEffort } from "./efforts.js";
 import { getLang, statusLabel, t, thinkingLabel } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
-import { getProviderMeta, PROVIDER_REGISTRY } from "./providers.js";
+import { desktopActions } from "./desktop-chat.js";
+import { getProviderMeta, isExternalDesktop, PROVIDER_REGISTRY } from "./providers.js";
 import { callTool, confirmAction, notify, rpc } from "./rpc.js";
 import {
   buildWorkspaceItems,
@@ -45,6 +47,7 @@ export function renderProviderTabs() {
 }
 
 export function showProjectMainStep() {
+  state.editingAgentIndex = -1;
   state.projectStep = "main";
   document.getElementById("project-main-view").classList.remove("hidden");
   document.getElementById("project-add-agent-view").classList.add("hidden");
@@ -55,7 +58,9 @@ export function showProjectMainStep() {
     state.editingProjectTitle || t("create_project_title");
 }
 
-export function showAddAgentStep() {
+export function showAddAgentStep(editIndex = -1) {
+  state.editingAgentIndex = editIndex;
+  const editing = state.draftCollaborators[editIndex];
   state.projectStep = "add_agent";
   let defaultTab = "openai_compat";
   if (Object.keys(state.savedModels).length > 0) defaultTab = "openai_compat";
@@ -67,9 +72,11 @@ export function showAddAgentStep() {
   document.getElementById("project-main-footer").classList.add("hidden");
   document.getElementById("project-add-agent-footer").classList.remove("hidden");
   document.getElementById("back-to-project-btn").classList.remove("hidden");
-  document.getElementById("project-modal-title").textContent = t("add_agent_title");
+  document.getElementById("project-modal-title").textContent = t(editing ? "edit_agent_title" : "add_agent_title");
+  document.getElementById("confirm-add-agent-btn").textContent = t(editing ? "apply_agent_btn" : "confirm_add_agent_btn");
+  document.getElementById("provider-tabs").classList.toggle("hidden", !!editing);
 
-  setAddAgentType(defaultTab);
+  setAddAgentType(editing ? editing.type : defaultTab);
 }
 
 export function renderDraftAgents() {
@@ -97,6 +104,11 @@ export function renderDraftAgents() {
     }
     item.appendChild(main);
 
+    if (meta) {
+      const editBtn = el("button", { className: "ghost sm", type: "button" }, t("btn_edit"));
+      editBtn.addEventListener("click", () => showAddAgentStep(idx));
+      item.appendChild(editBtn);
+    }
     const rmBtn = el("button", { className: "ghost sm danger", type: "button" }, t("btn_remove"));
     rmBtn.addEventListener("click", () => {
       state.draftCollaborators.splice(idx, 1);
@@ -160,6 +172,7 @@ export function onWorkspaceChanged() {
 }
 
 function populateProjectModal(editingItem) {
+  state.editingController = editingItem?.controller || null;
   const ctrlSel = document.getElementById("ctrl-select");
   ctrlSel.textContent = "";
   if (state.discoveredInstances.length === 0) {
@@ -182,7 +195,7 @@ function populateProjectModal(editingItem) {
   if (editingItem) {
     state.editingProjectTitle = t("edit_project_title");
     if (editingItem.controller && editingItem.controller.account_id) {
-      ctrlSel.value = editingItem.controller.account_id;
+      selectSaved("ctrl-select", editingItem.controller.account_id, editingItem.controller.label);
     }
     const wsPath = editingItem.workspace_path || "";
     const wsMatch = wsItems.find((w) => normPath(w.path) === normPath(wsPath));
@@ -235,9 +248,9 @@ export async function saveProject(btn) {
   await withBusy(btn, async () => {
     const ctrlId = document.getElementById("ctrl-select").value;
     const ctrlInst = state.discoveredInstances.find((x) => x.id === ctrlId) || null;
-    const controller = ctrlInst
-      ? { account_id: ctrlInst.id, account_number: ctrlInst.number, label: "#" + ctrlInst.number }
-      : null;
+    const controller = state.editingController?.account_id === ctrlId
+      ? state.editingController
+      : ctrlInst ? { account_id: ctrlInst.id, account_number: ctrlInst.number, label: "#" + ctrlInst.number } : null;
 
     const wsSel = document.getElementById("ws-select");
     const workspace_path =
@@ -285,10 +298,11 @@ export function syncCodexSandboxWarn() {
   document.getElementById("sub-codex-write-warn").classList.toggle("hidden", sb !== "workspace-write");
 }
 
-export function updateApiSelectionSummary() {
+export function updateApiSelectionSummary(preferred = "") {
   const key = document.getElementById("sub-api-select").value;
   const summary = document.getElementById("sub-api-summary");
   const m = state.savedModels[key];
+  syncApiCollaboratorEffort(m, preferred);
   if (!m) {
     summary.classList.add("hidden");
     return;
@@ -317,8 +331,24 @@ export function updateClaudeInstanceModeNote() {
 }
 
 export function populateAddAgentPanel() {
+  const editing = state.draftCollaborators[state.editingAgentIndex];
   const primaryWs = currentPrimaryWorkspace();
   const primaryName = document.getElementById("proj-name").value.trim();
+
+  if (isExternalDesktop(state.addAgentType)) {
+    document.getElementById(state.addAgentType + "-label").value = editing?.label || t(state.addAgentType);
+    document.getElementById(state.addAgentType + "-auto-send").checked =
+      editing?.desktop_auto_send ?? (state.addAgentType === "codex_desktop");
+    if (state.addAgentType === "codex_desktop") {
+      document.getElementById("codex_desktop-workspace").value = editing?.workspace_path || primaryWs;
+    } else {
+      document.getElementById("claude_desktop-mode").value = editing?.desktop_mode || (primaryWs ? "code" : "chat");
+      document.getElementById("claude_desktop-reply-mode").value = editing?.desktop_reply_mode || "native";
+      syncClaudeModes();
+    }
+    populateDesktopSettings(state.addAgentType, editing?.model || "", editing?.thinking_level || "");
+    return;
+  }
 
   if (state.addAgentType === "antigravity") {
     const sel = document.getElementById("sub-ag-select");
@@ -372,8 +402,8 @@ export function populateAddAgentPanel() {
     const offlineWarn = document.getElementById("sub-codex-offline-warn");
     const fieldsWrap = document.getElementById("sub-codex-fields");
     offlineWarn.classList.toggle("hidden", state.codexAvailable);
-    fieldsWrap.classList.toggle("hidden", !state.codexAvailable);
-    if (state.codexAvailable) {
+    fieldsWrap.classList.toggle("hidden", !state.codexAvailable && !editing);
+    if (state.codexAvailable || editing) {
       const projSel = document.getElementById("sub-codex-proj");
       projSel.textContent = "";
       for (const cp of state.discoveredCodexProjects) {
@@ -410,7 +440,7 @@ export function populateAddAgentPanel() {
     const fieldsWrap = document.getElementById("sub-claude-fields");
     instSel.textContent = "";
 
-    if (others.length === 0) {
+    if (others.length === 0 && !editing) {
       instSel.appendChild(el("option", { value: "" }, "—"));
       warn.classList.remove("hidden");
       fieldsWrap.classList.add("hidden");
@@ -435,11 +465,87 @@ export function populateAddAgentPanel() {
       updateClaudeInstanceModeNote();
     }
   }
+  if (editing) fillAgentForm(editing);
+  else if (state.addAgentType !== "openai_compat") syncEffort(state.addAgentType, "");
+}
+
+function selectSaved(id, value, label) {
+  const select = document.getElementById(id);
+  if (value && !Array.from(select.options).some((opt) => opt.value === value)) {
+    select.appendChild(el("option", {value}, label || value));
+  }
+  select.value = value || "";
+}
+
+function fillAgentForm(c) {
+  if (c.type === "openai_compat") {
+    selectSaved("sub-api-select", c.model_ref, c.label);
+    updateApiSelectionSummary(c.effort_override || "");
+    return;
+  }
+  if (c.type === "codex") {
+    selectSaved("sub-codex-proj", c.workspace_path);
+    selectSaved("sub-codex-model", c.model);
+    selectSaved("sub-codex-sandbox", c.sandbox_mode || "read-only");
+    syncCodexSandboxWarn();
+  } else if (c.type === "antigravity") {
+    selectSaved("sub-ag-select", c.project_id, c.label);
+    const model = document.getElementById("sub-ag-model");
+    const custom = c.model && !Array.from(model.options).some((o) => o.value === c.model);
+    model.value = custom ? "__custom__" : c.model || "";
+    document.getElementById("sub-ag-custom-model").value = custom ? c.model : "";
+    document.getElementById("sub-ag-custom-model-wrap").classList.toggle("hidden", !custom);
+  } else if (c.type === "claude_instance") {
+    selectSaved("sub-claude-inst", c.account_id, c.label);
+    selectSaved("sub-claude-model", c.model);
+    selectSaved("sub-claude-proj", c.workspace_path);
+    updateClaudeInstanceModeNote();
+  }
+  syncEffort(c.type, c.thinking_level || "");
+}
+
+function applyAgent(entry, sameTarget) {
+  const list = state.draftCollaborators;
+  const index = state.editingAgentIndex;
+  if (list.some((item, i) => i !== index && sameTarget(item))) throw new Error(t("agent_conflict"));
+  if (index >= 0) {
+    list[index] = { ...list[index], ...entry, id: list[index].id || entry.id };
+  } else {
+    const base = entry.id;
+    for (let suffix = 2; list.some((item) => item.id === entry.id); suffix++) entry.id = base + "-" + suffix;
+    list.push(entry);
+  }
 }
 
 export async function confirmAddAgent() {
   await runSafe(async () => {
-    if (state.addAgentType === "antigravity") {
+    const editing = state.draftCollaborators[state.editingAgentIndex];
+    if (isExternalDesktop(state.addAgentType)) {
+      const type = state.addAgentType;
+      const label = document.getElementById(type + "-label").value.trim() || t(type);
+      const entry = {
+        id: type + ":" + slugKey(label), type, label,
+        desktop_auto_send: document.getElementById(type + "-auto-send").checked,
+        model: desktopModel(type),
+        thinking_level: desktopEffort(type),
+      };
+      if (type === "codex_desktop") {
+        entry.workspace_path = document.getElementById("codex_desktop-workspace").value.trim() || currentPrimaryWorkspace();
+      } else {
+        entry.desktop_mode = document.getElementById("claude_desktop-mode").value;
+        entry.desktop_reply_mode = document.getElementById("claude_desktop-reply-mode").value;
+        if (entry.desktop_mode === "code" && !currentPrimaryWorkspace()) {
+          throw new Error(getLang() === "zh" ? "请为 Code 模式选择本机项目目录。" : "Choose a local project folder for Code mode.");
+        }
+      }
+      if (!entry.model && document.getElementById(type + "-model").value === "__custom__") {
+        throw new Error(t("custom_model_label"));
+      }
+      if (document.getElementById(type + "-thinking").value === "__custom__" && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(entry.thinking_level)) {
+        throw new Error(t("desktop_effort_label") + " (low, medium, high, xhigh, max…)");
+      }
+      applyAgent(entry, (c) => c.type === type && c.label === label);
+    } else if (state.addAgentType === "antigravity") {
       const pid = document.getElementById("sub-ag-select").value;
       if (!pid) {
         await notify(state.agBridgeOnline ? t("ag_empty_warn") : t("ag_offline_warn"), "error");
@@ -451,37 +557,34 @@ export async function confirmAddAgent() {
         model = document.getElementById("sub-ag-custom-model").value.trim();
       }
       const thinking = document.getElementById("sub-ag-thinking").value;
-      const existsIdx = state.draftCollaborators.findIndex((c) => c.type === "antigravity" && c.project_id === pid);
       const entry = {
         id: "antigravity:" + pid.slice(0, 8),
         type: "antigravity",
-        label: (ag && ag.name) || "Antigravity",
+        label: (editing?.project_id === pid && editing.label) || ag?.name || "Antigravity",
         project_id: pid,
         model,
         thinking_level: thinking,
       };
-      if (existsIdx >= 0) state.draftCollaborators[existsIdx] = entry;
-      else state.draftCollaborators.push(entry);
+      applyAgent(entry, (c) => c.type === "antigravity" && c.project_id === pid);
     } else if (state.addAgentType === "openai_compat") {
       const mref = document.getElementById("sub-api-select").value;
-      if (!mref || !state.savedModels[mref]) {
+      if (!mref || (!state.savedModels[mref] && mref !== editing?.model_ref)) {
         await notify(t("api_empty_warn"), "error");
         return;
       }
-      const m = state.savedModels[mref];
+      const m = state.savedModels[mref] || editing;
       const entry = {
         id: "model:" + mref,
         type: "openai_compat",
         model_ref: mref,
-        label: m.name || mref,
+        label: m.name || m.label || mref,
         model_id: m.model_id,
         thinking_level: m.thinking_level || "",
+        effort_override: document.getElementById("sub-api-thinking").value,
       };
-      const existsIdx = state.draftCollaborators.findIndex((c) => c.type === "openai_compat" && c.model_ref === mref);
-      if (existsIdx >= 0) state.draftCollaborators[existsIdx] = entry;
-      else state.draftCollaborators.push(entry);
+      applyAgent(entry, (c) => c.type === "openai_compat" && c.model_ref === mref);
     } else if (state.addAgentType === "codex") {
-      if (!state.codexAvailable) {
+      if (!state.codexAvailable && !editing) {
         await notify(t("codex_offline_warn"), "error");
         return;
       }
@@ -494,19 +597,18 @@ export async function confirmAddAgent() {
       const entry = {
         id: "codex:" + slugKey(label || "default"),
         type: "codex",
-        label: label || "Codex",
-        project_id: (matchedCp && matchedCp.project_id) || "",
+        label: (editing?.workspace_path === wsPath && editing.label) || label || "Codex",
+        project_id: matchedCp?.project_id || (editing?.workspace_path === wsPath && editing.project_id) || "",
         workspace_path: wsPath,
         model,
         thinking_level: thinking,
         sandbox_mode: sandboxMode,
       };
-      const existsIdx = state.draftCollaborators.findIndex((c) => c.type === "codex" && normPath(c.workspace_path) === normPath(wsPath));
-      if (existsIdx >= 0) state.draftCollaborators[existsIdx] = entry;
-      else state.draftCollaborators.push(entry);
+      applyAgent(entry, (c) => c.type === "codex" && normPath(c.workspace_path) === normPath(wsPath));
     } else if (state.addAgentType === "claude_instance") {
       const aid = document.getElementById("sub-claude-inst").value;
-      const inst = state.discoveredInstances.find((x) => x.id === aid);
+      const inst = state.discoveredInstances.find((x) => x.id === aid) ||
+        (editing?.account_id === aid && { ...editing, id: aid, number: editing.account_number });
       if (!inst) {
         await notify(t("claude_empty_warn"), "error");
         return;
@@ -524,11 +626,9 @@ export async function confirmAddAgent() {
         workspace_path: wsPath,
         model,
         thinking_level: thinking,
-        label: "#" + inst.number,
+        label: (editing?.account_id === aid && editing.label) || "#" + inst.number,
       };
-      const existsIdx = state.draftCollaborators.findIndex((c) => c.type === "claude_instance" && c.account_id === inst.id);
-      if (existsIdx >= 0) state.draftCollaborators[existsIdx] = entry;
-      else state.draftCollaborators.push(entry);
+      applyAgent(entry, (c) => c.type === "claude_instance" && c.account_id === inst.id);
     }
 
     showProjectMainStep();
@@ -679,6 +779,8 @@ export async function openSessionDetail(convId, title) {
     cancelBtn.classList.toggle("hidden", data.status !== "running");
 
     turnsBox.textContent = "";
+    const desktop = desktopActions(conv, () => openSessionDetail(convId, title));
+    if (desktop) turnsBox.appendChild(desktop);
     if (turns.length === 0) {
       turnsBox.appendChild(el("div", { className: "empty-state" }, t("no_turns")));
       return;
@@ -729,7 +831,7 @@ export function resetModelForm() {
   document.getElementById("m-name").value = "";
   document.getElementById("m-id").value = "";
   document.getElementById("m-base").value = "";
-  document.getElementById("m-thinking").value = "";
+  syncEffort("openai_compat", "");
   document.getElementById("m-apikey").value = "";
   document.getElementById("m-apikey").placeholder = t("api_key_ph");
   document.getElementById("m-system").value = "";
@@ -741,7 +843,7 @@ function fillModelForm(key, m) {
   document.getElementById("m-name").value = m.name || "";
   document.getElementById("m-id").value = m.model_id || "";
   document.getElementById("m-base").value = m.api_base || "";
-  document.getElementById("m-thinking").value = m.thinking_level || "";
+  syncEffort("openai_compat", m.thinking_level || "");
   document.getElementById("m-apikey").value = "";
   document.getElementById("m-apikey").placeholder = m.has_api_key
     ? (m.api_key_masked || "****") + t("api_key_keep_hint")
@@ -847,7 +949,7 @@ export async function loadInboxList() {
     box.textContent = "";
     box.appendChild(el("div", { className: "project-sub" }, t("loading")));
 
-    const data = await callTool("mesh_check_inbox", {});
+    const data = await callTool("mesh_panel_inbox", {});
     const pending = data.pending || [];
     state.pendingInboxCount = pending.length;
     updateInboxBadge();
@@ -868,9 +970,15 @@ export async function loadInboxList() {
       const meta = el("div", { className: "session-meta" });
       if (item.collaborator_label) meta.appendChild(el("span", { className: "tag claude" }, item.collaborator_label));
       if (item.project_key) meta.appendChild(el("span", { className: "tag" }, item.project_key));
+      if (item.requested_model || item.requested_thinking_level) {
+        const settings = [item.requested_model, item.requested_thinking_level].filter(Boolean).join(" · ");
+        meta.appendChild(el("span", {className: "tag"}, settings));
+      }
       if (item.updated_at) meta.appendChild(el("span", null, formatTime(item.updated_at)));
       card.appendChild(meta);
 
+      const desktop = desktopActions(item, loadInboxList);
+      if (desktop) card.appendChild(desktop);
       const lastTurn = (item.turns || []).slice().reverse().find((x) => x.role === "user");
       const promptText = (lastTurn && lastTurn.content) || item.last_prompt || "";
       card.appendChild(el("pre", { className: "turn-body" }, promptText));
@@ -888,10 +996,10 @@ export async function loadInboxList() {
           return;
         }
         await withBusy(sendBtn, async () => {
-          await callTool("mesh_reply_inbox", {
+          await callTool("mesh_panel_reply", {
             conversation_id: item.conversation_id,
             reply: replyVal,
-            responder: item.collaborator_label || "panel",
+            expected_step: item.last_step_index,
           });
           await notify(t("inbox_sent_ok"), "info");
           await loadInboxList();

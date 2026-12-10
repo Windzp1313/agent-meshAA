@@ -18,6 +18,7 @@ from typing import Any
 
 # Ensure sibling mesh_core package is importable regardless of current working directory
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_core import efforts
 import mesh_core as engine  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -44,6 +45,27 @@ def resolve_text_input(text: str | None, file_path: str | None, label: str) -> s
 
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "mesh_list_efforts",
+        "description": "List detected and user-configured thinking levels by model. An explicit desktop refresh may open its model picker.",
+        "inputSchema": {"type": "object", "required": ["provider"], "properties": {
+            "provider": {"type": "string", "enum": list(efforts.PROVIDERS)},
+            "refresh": {"type": "boolean"},
+            "desktop_mode": {"type": "string", "enum": ["code", "chat"]}
+        }, "additionalProperties": False},
+        "_meta": {"ui": {"visibility": ["model", "app"]}},
+    },
+    {
+        "name": "mesh_save_efforts",
+        "description": "Save per-model effort options. Empty levels resets automatic discovery.",
+        "inputSchema": {"type": "object", "required": ["provider", "model", "levels"], "properties": {
+            "provider": {"type": "string", "enum": list(efforts.PROVIDERS)},
+            "model": {"type": "string"},
+            "desktop_mode": {"type": "string", "enum": ["code", "chat"]},
+            "levels": {"type": "object", "additionalProperties": {"type": "string"}}
+        }, "additionalProperties": False},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
     {
         "name": "mesh_health",
         "description": "Check Agent Mesh engine status, active workspace directory, Codex and optional Antigravity connectivity, pending relay inbox count, and counts of configured projects and models.",
@@ -139,7 +161,6 @@ TOOLS: list[dict[str, Any]] = [
                 "api_key": {"type": "string", "description": "Optional API key (leave empty when editing to keep existing key)."},
                 "thinking_level": {
                     "type": "string",
-                    "enum": ["", "minimal", "low", "medium", "high", "xhigh"],
                     "description": "Reasoning or thinking effort level.",
                 },
                 "system_prompt": {"type": "string", "description": "Optional default system instructions."},
@@ -163,16 +184,21 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mesh_create_conversation",
-        "description": "Start a new background task conversation with a collaborator attached to a project without touching the mouse or window focus. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
+        "description": "Start a conversation with a project collaborator. Desktop targets can open an app and may require confirmation. For a short native desktop question set wait_seconds=20 to collect its reply here. Call mesh_wait_reply only if still pending. If the original draft was verified unsent, retry with mesh_retry_desktop_draft instead of creating another conversation. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {"type": "string", "description": "Concise task prompt (use prompt_file for prompts longer than 3000 bytes)."},
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Collect a confirmed native desktop reply in this call. Use 20 for short questions. Omit or use 0 for parallel dispatch."},
                 "prompt_file": {"type": "string", "description": "Relative path inside the active workspace folder to a UTF-8 file containing a longer prompt (max 512 KiB)."},
                 "title": {"type": "string", "description": "Short task conversation title."},
                 "project": {"type": "string", "description": "Optional project key. Omit to auto-match the active project directory."},
                 "target": {"type": "string", "description": "Optional collaborator selector when a project has multiple collaborators (e.g. 'codex', model name/key, 'antigravity', or '#2')."},
                 "project_id": {"type": "string", "description": "Optional explicit Antigravity project UUID override."},
+                "thinking_level": {"type": "string", "description": "Initial effort. See mesh_list_efforts."},
+                "desktop_mode": {"type": "string", "enum": ["code","chat"], "description": "External desktop collaborator only. Code works in the selected project folder. Chat is for ordinary questions. Omit to use the saved mode."},
+                "desktop_reply_mode": {"type": "string", "enum": ["native","mcp"], "description": "Default native reads the completed response. Use mcp only when explicitly requested for Chat."},
+                "restore_after_reply": {"type": "boolean", "description": "For desktop collaborators, restore defaults after the reply. Defaults to true when this call overrides model or effort. Pass false only to keep the override."},
                 "model": {"type": "string", "description": "Optional model override."},
                 "profile": {"type": "string", "description": "Optional profile name."},
             },
@@ -182,14 +208,19 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mesh_send_message",
-        "description": "Send a follow-up message to an existing conversation ID. Call mesh_wait_reply with after_step set to previous_step_index to wait for the new reply.",
+        "description": "Send a follow-up message to an existing conversation ID. For a short native desktop follow-up set wait_seconds=20. If still pending, call mesh_wait_reply with after_step=previous_step_index.",
         "inputSchema": {
             "type": "object",
             "required": ["conversation_id"],
             "properties": {
                 "conversation_id": {"type": "string", "description": "Target conversation UUID."},
                 "message": {"type": "string", "description": "Follow-up message text (use message_file for messages longer than 3000 bytes)."},
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Collect a confirmed native desktop reply in this call. Use 20 for short questions. Omit or use 0 for parallel dispatch."},
                 "message_file": {"type": "string", "description": "Relative path inside the active workspace folder to a UTF-8 file containing a longer message (max 512 KiB)."},
+                "model": {"type": "string", "description": "Optional model on the same provider. Desktop targets verify selections in the native composer."},
+                "thinking_level": {"type": "string", "description": "Override reasoning effort for the next turn."},
+                "restore_after_reply": {"type": "boolean", "description": "For desktop collaborators, defaults to true for a one-turn override. Pass false only if requested."},
+                "scope": {"type": "string", "enum": ["turn", "conversation"], "description": "Default turn. Use conversation only when asked to change later turns too."},
                 "title": {"type": "string", "description": "Optional short message title."},
             },
             "additionalProperties": False,
@@ -197,8 +228,15 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["model", "app"]}},
     },
     {
+        "name": "mesh_restore_desktop_defaults",
+        "description": "Restore model and effort in a verified completed desktop chat. This action never sends a message. Use it if a requested restore was missed.",
+        "inputSchema": {"type": "object", "required": ["conversation_id"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"}}},
+        "_meta": {"ui": {"visibility": ["model", "app"]}},
+    },
+    {
         "name": "mesh_wait_reply",
-        "description": "Wait for the latest reply on a conversation. Returns when the turn completes, pauses for approval or relay, is cancelled, or reaches timeout_seconds.",
+        "description": "Wait for the latest reply on a conversation. Returns when the turn completes, pauses for approval or relay, is cancelled, or reaches timeout_seconds. If should_poll is false, report instruction and do not wait again until the desktop state changes.",
         "inputSchema": {
             "type": "object",
             "required": ["conversation_id"],
@@ -256,6 +294,43 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["model", "app"]}},
     },
     {
+        "name": "mesh_bind_desktop_chat",
+        "description": "Bind a local session to the real desktop chat link copied by the user.",
+        "inputSchema": {"type": "object", "required": ["conversation_id", "url"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"}, "url": {"type": "string"}}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "mesh_retry_desktop_draft",
+        "description": "Retry one pending desktop relay draft in its visible composer. Requires auto-send. Never opens a chat or repeats an uncertain submission.",
+        "inputSchema": {"type": "object", "required": ["conversation_id"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"},
+                                       "expected_step": {"type": "integer", "minimum": 0},
+                                       "restore_after_reply": {"type": "boolean", "description": "Restore project model and effort after the reply."}}},
+    },
+    {
+        "name": "mesh_open_desktop_chat",
+        "description": "Reopen a desktop chat or its pending draft without resending the message.",
+        "inputSchema": {"type": "object", "required": ["conversation_id"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"}}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "mesh_panel_inbox",
+        "description": "List pending replies for the local collaboration panel.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "mesh_panel_reply",
+        "description": "Return a reply from the panel for the exact pending turn.",
+        "inputSchema": {"type": "object", "required": ["conversation_id", "reply", "expected_step"],
+                        "additionalProperties": False, "properties": {
+                            "conversation_id": {"type": "string"}, "reply": {"type": "string"},
+                            "expected_step": {"type": "integer", "minimum": 0}}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
         "name": "mesh_check_inbox",
         "description": "Check pending collaboration invitations waiting for a desktop assistant profile to pick up and reply.",
         "inputSchema": {
@@ -283,6 +358,36 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["model", "app"]}},
     },
 ]
+
+
+def _desktop_wait_seconds(args):
+    seconds = args.get("wait_seconds", 0)
+    if type(seconds) is not int or not 0 <= seconds <= 25:
+        raise ValueError("wait_seconds must be an integer from 0 to 25.")
+    return seconds
+
+
+def _collect_desktop_reply(dispatch, seconds):
+    code_sent = (dispatch.get("provider") == "claude_desktop" and dispatch.get("desktop_mode") == "code"
+                 and dispatch.get("sent") is True)
+    codex_sent = (dispatch.get("provider") == "codex_desktop"
+                  and dispatch.get("desktop_delivery") in ("submitted", "queued"))
+    if not seconds or not (code_sent or codex_sent):
+        return dispatch
+    cid = dispatch["conversation_id"]
+    previous = dispatch["previous_step_index"]
+    try:
+        result = engine.wait_reply(cid, timeout_seconds=seconds, after_step=previous)
+    except Exception:
+        # A read error after dispatch must not invite a second send.
+        return {**dispatch, "done": False, "instruction": "已提交。请用原会话 ID 查询本轮回复，不要重发。"}
+    if result.get("done") and result.get("last_step_index", -1) > previous + 2:
+        return {**dispatch, "done": False, "should_poll": False,
+                "instruction": "会话已出现后续消息。请查看本轮的历史记录，不要重发。"}
+    output = {**dispatch, **result}
+    if result.get("done"):
+        output["instruction"] = "本轮已结束。请使用返回的状态、回复和设置恢复结果。"
+    return output
 
 
 def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -316,6 +421,16 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "mesh_unbind_project":
         return engine.delete_project(str(args["key"]))
 
+    if name == "mesh_list_efforts":
+        provider = args["provider"]
+        models = efforts.catalog(provider, args.get("refresh", False), desktop_mode=args.get("desktop_mode"))
+        labels = efforts.ag_labels() if provider == "antigravity" else {}
+        if provider == "codex_desktop":
+            labels = efforts.codex_desktop_labels()
+        return {"ok": True, "models": models, "labels": labels, "suggested": efforts.SUGGESTED[provider]}
+    if name == "mesh_save_efforts":
+        return efforts.save_options(args["provider"], args["model"], args["levels"], desktop_mode=args.get("desktop_mode"))
+
     if name == "mesh_list_models":
         return engine.list_models()
 
@@ -327,7 +442,8 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "mesh_create_conversation":
         prompt = resolve_text_input(args.get("prompt"), args.get("prompt_file"), "prompt")
-        return engine.create_conversation(
+        seconds = _desktop_wait_seconds(args)
+        result = engine.create_conversation(
             prompt=prompt,
             title=args.get("title"),
             project=args.get("project"),
@@ -336,17 +452,28 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             project_dir=ACTIVE_PROJECT_DIR or None,
             model=args.get("model"),
             profile=args.get("profile"),
+            thinking_level=args.get("thinking_level"),
+            desktop_mode=args.get("desktop_mode"), desktop_reply_mode=args.get("desktop_reply_mode"),
+            restore_after_reply=args.get("restore_after_reply"),
         )
+        return _collect_desktop_reply(result, seconds)
 
     if name == "mesh_send_message":
         conv_id = engine.validate_conversation_id(str(args["conversation_id"]))
         message = resolve_text_input(args.get("message"), args.get("message_file"), "message")
-        return engine.send_message(
+        seconds = _desktop_wait_seconds(args)
+        result = engine.send_message(
             conversation_id=conv_id,
             message=message,
+            model=args.get("model"), thinking_level=args.get("thinking_level"), scope=args.get("scope", "turn"),
+            restore_after_reply=args.get("restore_after_reply"),
             title=args.get("title"),
             project_dir=ACTIVE_PROJECT_DIR or None,
         )
+        return _collect_desktop_reply(result, seconds)
+
+    if name == "mesh_restore_desktop_defaults":
+        return engine.restore_desktop_defaults(args["conversation_id"])
 
     if name == "mesh_wait_reply":
         return engine.wait_reply(
@@ -376,6 +503,18 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             page_size=int(args.get("page_size", 10)),
         )
 
+    if name == "mesh_bind_desktop_chat":
+        return engine.desktop_chat_action(args["conversation_id"], str(args["url"]))
+    if name == "mesh_retry_desktop_draft":
+        return engine.retry_desktop_draft(args["conversation_id"], args.get("restore_after_reply") is True,
+                                          args.get("expected_step"))
+    if name == "mesh_open_desktop_chat":
+        return engine.desktop_chat_action(args["conversation_id"])
+    if name == "mesh_panel_inbox":
+        return engine.check_inbox(include_desktop=True)
+    if name == "mesh_panel_reply":
+        return engine.reply_inbox(args["conversation_id"], args["reply"], "panel",
+                                  panel=True, expected_step=int(args["expected_step"]))
     if name == "mesh_check_inbox":
         return engine.check_inbox(account=args.get("account"))
 

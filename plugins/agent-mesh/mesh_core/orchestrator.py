@@ -7,6 +7,7 @@ High-level orchestration API for Agent Mesh:
 
 from __future__ import annotations
 
+from datetime import datetime
 import re
 import secrets
 import time
@@ -21,12 +22,15 @@ from .discovery import (
     probe_antigravity_bridge,
     probe_codex,
 )
+from .efforts import codex_defaults, resolve_effort
 from .providers import (
     finalize_turn,
     get_provider,
     list_provider_metas,
     read_local_session_summary,
 )
+from .providers import claude_desktop, codex_desktop
+from .providers.claude_restore import finish_restore
 from .security import validate_account_id, validate_api_base, validate_conversation_id
 from .storage import (
     CONVS_FILE,
@@ -48,6 +52,37 @@ from .storage import (
     set_secret,
     utc_now,
 )
+
+
+DESKTOP_PROVIDERS = {"codex_desktop", "claude_desktop"}
+
+
+def _desktop_module(provider):
+    if provider == "claude_desktop":
+        return claude_desktop
+    if provider == "codex_desktop":
+        return codex_desktop
+    raise ValueError("Select a desktop chat.")
+
+
+def can_retry_desktop_draft(record):
+    provider = record.get("provider")
+    return provider in DESKTOP_PROVIDERS and _desktop_module(provider).can_retry_desktop_draft(record)
+
+
+def retry_desktop_draft(conversation_id, restore_after_reply=False, expected_step=None):
+    cid = validate_conversation_id(conversation_id)
+    with StateLock():
+        provider = load_json_file(CONVS_FILE).get(cid, {}).get("provider")
+    return _desktop_module(provider).retry_desktop_draft(cid, restore_after_reply, expected_step)
+
+
+def desktop_chat_action(conversation_id: str, url: str | None = None) -> dict[str, Any]:
+    cid = validate_conversation_id(conversation_id)
+    with StateLock():
+        rec = load_json_file(CONVS_FILE).get(cid, {})
+    desktop = _desktop_module(rec.get("provider"))
+    return desktop.open_desktop_chat(rec) if url is None else desktop.bind_desktop_chat(cid, url)
 
 
 # ---- Models & Projects ----
@@ -198,6 +233,10 @@ def resolve_project_and_collaborator(
     for c in collabs:
         if c["id"].lower() == t_low or c["type"].lower() == t_low:
             return matched_proj, c
+    exact_labels = [c for c in collabs if str(c.get("label", "")).lower() == t_low]
+    if len(exact_labels) == 1:
+        return matched_proj, exact_labels[0]
+    matches = []
     for c in collabs:
         hay = " ".join(
             str(x)
@@ -213,7 +252,12 @@ def resolve_project_and_collaborator(
             if x
         ).lower()
         if t_low in hay:
-            return matched_proj, c
+            matches.append(c)
+    if len(matches) == 1:
+        return matched_proj, matches[0]
+    if len(matches) > 1:
+        choices = ", ".join(c["id"] for c in matches)
+        raise ValueError(f"Several collaborators match {target!r}. Use a specific ID: {choices}")
 
     avail = ", ".join(f"{c['id']} ({c['label']})" for c in collabs)
     raise ValueError(f"Target '{target}' not found in project '{matched_proj['key']}'. Available: {avail}")
@@ -252,7 +296,7 @@ def compute_effective_status(record: dict[str, Any], transcript: dict[str, Any])
 def _count_pending_inbox(convs: dict[str, Any]) -> int:
     count = 0
     for rec in convs.values():
-        if isinstance(rec, dict) and rec.get("provider") == "claude_instance" and rec.get("status") == "waiting_relay":
+        if isinstance(rec, dict) and rec.get("provider") in DESKTOP_PROVIDERS | {"claude_instance"} and rec.get("status") == "waiting_relay":
             count += 1
     return count
 
@@ -423,8 +467,7 @@ def save_model(body: dict[str, Any]) -> dict[str, Any]:
         key = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "-", name or model_id).strip("-").lower() or secrets.token_hex(4)
     if not model_id:
         raise ValueError("model_id is required")
-    if thinking_level not in ("", "minimal", "low", "medium", "high", "xhigh"):
-        raise ValueError("invalid thinking_level")
+    resolve_effort("openai_compat", model_id, thinking_level)
 
     raw_api_key = str(body.get("api_key") or "").strip()
     if raw_api_key:
@@ -456,6 +499,44 @@ def delete_model(key: str) -> dict[str, Any]:
     return {"ok": True, "removed": removed is not None, "key": key}
 
 
+def _restore_requested(provider, value, temporary_override):
+    if value is not None and type(value) is not bool:
+        raise ValueError("restore_after_reply must be true or false")
+    if provider not in DESKTOP_PROVIDERS:
+        if value:
+            raise ValueError("restore_after_reply requires a desktop collaborator.")
+        return False
+    return temporary_override if value is None else value
+
+
+def _finish_desktop_restore(cid, provider):
+    if provider == "claude_desktop":
+        return finish_restore(cid)
+    if provider == "codex_desktop":
+        from .providers.codex_restore import finish_restore as finish_codex_restore
+        return finish_codex_restore(cid)
+    return {}
+
+
+def restore_desktop_defaults(conversation_id):
+    """Restore the verified original chat's settings without dispatching a turn."""
+    cid = validate_conversation_id(conversation_id)
+    with StateLock():
+        record = load_json_file(CONVS_FILE).get(cid, {})
+    provider = record.get("provider")
+    if provider == "claude_desktop":
+        from .providers.claude_restore import restore_completed_defaults
+    elif provider == "codex_desktop":
+        from .providers.codex_restore import finish_restore as finish_codex_restore
+        result = finish_codex_restore(cid, retry=True)
+        if not result:
+            raise ValueError("No verified settings snapshot is available for this completed turn.")
+        return result
+    else:
+        raise ValueError("Select a desktop chat.")
+    return restore_completed_defaults(cid)
+
+
 def create_conversation(
     prompt: str,
     title: str | None = None,
@@ -465,6 +546,10 @@ def create_conversation(
     project_dir: str | None = None,
     model: str | None = None,
     profile: str | None = None,
+    thinking_level: str | None = None,
+    restore_after_reply: bool | None = None,
+    desktop_mode: str | None = None,
+    desktop_reply_mode: str | None = None,
 ) -> dict[str, Any]:
     proj, collab = resolve_project_and_collaborator(
         project_key=project,
@@ -475,7 +560,31 @@ def create_conversation(
     adapter = get_provider(str(collab["type"]))
     if adapter is None:
         raise RuntimeError(f"Unsupported collaborator provider: {collab['type']}")
-    return adapter.start_conversation(
+    collab = dict(collab)
+    if desktop_mode is not None or desktop_reply_mode is not None:
+        if collab["type"] != "claude_desktop":
+            raise ValueError("Desktop mode selection requires the external desktop chat collaborator.")
+        if desktop_mode is not None:
+            collab["desktop_mode"] = desktop_mode
+        if desktop_reply_mode is not None:
+            collab["desktop_reply_mode"] = desktop_reply_mode
+        elif desktop_mode == "code":
+            collab["desktop_reply_mode"] = "native"
+    should_restore = _restore_requested(collab["type"], restore_after_reply,
+                                        model is not None or thinking_level is not None)
+    if collab["type"] in DESKTOP_PROVIDERS:
+        collab["_restore_after_reply"] = should_restore
+    if thinking_level is not None:
+        collab["thinking_level"] = thinking_level
+    if model is not None and collab["type"] in DESKTOP_PROVIDERS:
+        collab["model"] = model.strip()
+    selected = model or collab.get("model") or collab.get("model_id") or ""
+    if collab["type"] in DESKTOP_PROVIDERS and profile:
+        raise ValueError("Switch accounts in the desktop client before starting a chat.")
+    effort = resolve_effort(collab["type"], selected, collab.get("thinking_level", ""), desktop_mode=collab.get("desktop_mode"))
+    if collab["type"] in DESKTOP_PROVIDERS:
+        collab["thinking_level"] = effort
+    result = adapter.start_conversation(
         proj=proj,
         collab=collab,
         prompt=prompt,
@@ -484,6 +593,9 @@ def create_conversation(
         model=model,
         profile=profile,
     )
+    if collab["type"] in DESKTOP_PROVIDERS:
+        result["restore_after_reply"] = should_restore
+    return result
 
 
 def send_message(
@@ -491,6 +603,10 @@ def send_message(
     message: str,
     title: str | None = None,
     project_dir: str | None = None,
+    model: str | None = None,
+    thinking_level: str | None = None,
+    scope: str = "turn",
+    restore_after_reply: bool | None = None,
 ) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     with StateLock():
@@ -500,13 +616,80 @@ def send_message(
     adapter = get_provider(prov)
     if adapter is None:
         raise RuntimeError(f"Unsupported conversation provider: {prov}")
-    return adapter.send_followup(
+    if scope not in ("turn", "conversation"):
+        raise ValueError("scope must be turn or conversation")
+    previous_model = rec.get("model") or ""
+    desktop = prov in DESKTOP_PROVIDERS
+    restore = (rec.get("desktop_restore") or {}) if desktop else {}
+    base_model = previous_model or restore.get("model", "")
+    base_level = rec.get("thinking_level") or restore.get("thinking_level", "")
+    selected = base_model if model is None else model.strip()
+    level = base_level if thinking_level is None else thinking_level.strip()
+    resolved_level = resolve_effort(prov, selected, level, desktop_mode=rec.get("desktop_mode"))
+    if desktop:
+        level = resolved_level
+    changing = model is not None or thinking_level is not None
+    if prov == "antigravity" and changing and scope == "turn" and not previous_model:
+        raise ValueError("Set a conversation model first so Antigravity can restore it after a one-turn override.")
+    # Pass a copy so a one-turn override cannot alter the saved conversation defaults.
+    effective = dict(rec, model=selected, thinking_level=level)
+    effective["_override_model"] = changing or bool(rec.get("restore_model"))
+    should_restore = _restore_requested(prov, restore_after_reply, changing and scope == "turn")
+    if desktop:
+        effective["_restore_after_reply"] = should_restore
+        effective["_require_desktop_previous"] = bool(scope == "turn" and changing and (
+            (model is not None and model != base_model and (not base_model or not base_level))
+            or (thinking_level is not None and thinking_level != base_level and not base_level)
+        ))
+    restore_codex = None
+    if prov == "codex":
+        if changing and scope == "turn":
+            restore_codex = rec.get("restore_codex") or codex_defaults(previous_model, rec.get("thinking_level"))
+        elif not changing and rec.get("restore_codex"):
+            effective.update(rec["restore_codex"])
+    result = adapter.send_followup(
         conversation_id=cid,
-        rec=rec,
+        rec=effective,
         message=message,
         title=title,
         project_dir=project_dir,
     )
+
+    applied = not desktop or result.get("desktop_settings_applied") is True or (
+        not selected and not level and scope == "conversation"
+    )
+    if result.get("ok") and applied and (changing or restore or rec.get("restore_model") or rec.get("restore_codex")):
+        with StateLock():
+            convs = load_json_file(CONVS_FILE)
+            current = convs.get(cid, {})
+            if scope == "conversation" and changing:
+                if not desktop or model is not None:
+                    current["model"] = selected
+                if not desktop or thinking_level is not None:
+                    current["thinking_level"] = level
+            if desktop:
+                if scope == "turn" and changing:
+                    prior = result.get("desktop_previous_settings") or {}
+                    # Keep the baseline across consecutive temporary overrides.
+                    current["desktop_restore"] = {
+                        "model": base_model or prior.get("model", ""),
+                        "thinking_level": base_level or prior.get("thinking_level", ""),
+                    }
+                else:
+                    current.pop("desktop_restore", None)
+            if prov == "codex":
+                if restore_codex:
+                    current["restore_codex"] = restore_codex
+                else:
+                    current.pop("restore_codex", None)
+            if prov == "antigravity":
+                current["restore_model"] = changing and scope == "turn"
+            convs[cid] = current
+            save_json_file(CONVS_FILE, convs)
+    if desktop:
+        result["restore_after_reply"] = should_restore
+    result.update(requested_model=effective["model"], requested_thinking_level=effective["thinking_level"], scope=scope)
+    return result
 
 
 def cancel_conversation(conversation_id: str) -> dict[str, Any]:
@@ -544,6 +727,66 @@ def cancel_conversation(conversation_id: str) -> dict[str, Any]:
     }
 
 
+# Give the desktop time to create a native turn. This limit never applies to
+# a matched turn that is still generating.
+_CODE_CONFIRM_SECONDS = 12
+
+
+def _pending_code(record):
+    return (record.get("provider") == "claude_desktop" and record.get("desktop_mode") == "code"
+            and record.get("status") == "waiting_relay")
+
+
+def _observe_code_turn(cid, record):
+    from .providers.claude_code_history import read_code_turn
+
+    with StateLock():
+        session = load_api_session(cid)
+    receipt = session.get("desktop_receipt") or {}
+    turns = session.get("turns") or []
+    if (not receipt.get("token") or session.get("status") != "waiting_relay" or not turns
+            or turns[-1].get("role") != "user" or receipt.get("step") != len(turns) - 1):
+        return "unverified"
+    observed = read_code_turn(record.get("workspace_path", ""), session.get("desktop_prompt", ""),
+                              session_id=session.get("code_session_id", ""),
+                              started_at=turns[-1]["created_at"])
+    sid = observed.get("session_id")
+    status = observed.get("status")
+    if not sid:
+        return "unverified"
+    if status == "completed":
+        answer = observed.get("reply")
+        if isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
+            try:
+                reply_inbox(cid, answer, "Claude Desktop (Code)", receipt=receipt["token"],
+                            expected_step=receipt["step"], code_session_id=sid, native_read=True)
+            except ValueError:
+                return "unverified"  # Reload on the next poll if another reader committed first.
+            return "completed"
+    if status == "running":
+        if session.get("code_session_id") != sid or not record.get("desktop_submitted"):
+            with StateLock():
+                fresh = load_api_session(cid)
+                records = load_json_file(CONVS_FILE)
+                if (fresh.get("desktop_receipt") != receipt or fresh.get("code_session_id") not in (None, "", sid)
+                        or not _pending_code(records.get(cid, {}))):
+                    return "changed"
+                fresh["code_session_id"] = sid
+                save_api_session(cid, fresh)
+                records[cid].update(desktop_thread_id=sid, desktop_submitted=True, desktop_delivery_phase="submitted")
+                save_json_file(CONVS_FILE, records)
+        return "running"
+    return "unverified"
+
+
+def _code_confirmation_remaining(record):
+    try:
+        stamp = datetime.fromisoformat(record["updated_at"].replace("Z", "+00:00")).timestamp()
+        return max(0, _CODE_CONFIRM_SECONDS - max(0, time.time() - stamp))
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
+        return _CODE_CONFIRM_SECONDS
+
+
 def wait_reply(
     conversation_id: str,
     timeout_seconds: int = 25,
@@ -551,7 +794,11 @@ def wait_reply(
 ) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     timeout = min(max(int(timeout_seconds), 1), 120)
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    confirmation_deadline = None
+    next_visible_check = started
+    native_status = "unverified"
     while True:
         with StateLock():
             convs = load_json_file(CONVS_FILE)
@@ -561,14 +808,70 @@ def wait_reply(
         latest_reply_step = tr.get("latest_reply_step", -1)
         has_new_reply = latest_reply_step > after_step and bool(tr.get("latest_reply"))
 
-        if eff in ("waiting_approval", "waiting_relay"):
+        visible_reply = tr.get("latest_reply")
+        if (record.get("provider") in DESKTOP_PROVIDERS
+                and tr.get("latest_user_step", -1) > latest_reply_step):
+            visible_reply = None
+        awaiting_callback = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
+                             and record.get("desktop_submitted") is True)
+        code_pending = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
+                        and record.get("desktop_mode") == "code")
+        native_chat_pending = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
+                               and record.get("desktop_reply_mode") == "native")
+        if code_pending and time.monotonic() >= next_visible_check:
+            native_status = _observe_code_turn(cid, record)
+            if native_status in ("completed", "changed"):
+                continue
+            next_visible_check = time.monotonic() + (0.35 if time.monotonic() - started < 15 else 0.9)
+        elif not code_pending and (awaiting_callback or native_chat_pending) and time.monotonic() >= next_visible_check:
+            from .providers.claude_settings import read_visible_reply
+            with StateLock():
+                session = load_api_session(cid)
+                receipt = session.get("desktop_receipt") or {}
+            if receipt.get("token") and session.get("status") == "waiting_relay":
+                observed = read_visible_reply(cid, receipt["token"])
+                answer = observed.get("reply")
+                if observed.get("ok") and isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
+                    try:
+                        reply_inbox(cid, answer, "Claude Desktop (visible chat)", receipt=receipt["token"],
+                                    expected_step=receipt["step"], native_read=True)
+                    except ValueError:
+                        pass
+                    else:
+                        continue
+            next_visible_check = time.monotonic() + 2
+        if code_pending:
+            if native_status == "running":
+                awaiting_callback = True
+            elif confirmation_deadline is None:
+                confirmation_deadline = started + _code_confirmation_remaining(record)
+            if native_status != "running" and (not awaiting_callback or time.monotonic() >= confirmation_deadline):
+                return {
+                    "ok": True, "conversation_id": cid, "done": False, "status": eff,
+                    "last_step_index": tr.get("last_step_index"), "latest_reply": visible_reply,
+                    "native_turn_status": "unverified", "should_poll": False, "recent_tools": [],
+                    "instruction": ("原项目里还没有匹配这条消息的 Code 记录，无法确认客户端已接收。"
+                                    "请检查原窗口中的草稿或目录确认；状态改变后再查询。不要自动重发或连续长等。"),
+                }
+        awaiting_codex = (eff == "waiting_relay" and record.get("provider") == "codex_desktop"
+                          and record.get("desktop_delivery") in {"submitted", "queued"})
+        if eff in ("waiting_approval", "waiting_relay") and not (awaiting_callback or awaiting_codex):
+            delivery = record.get("desktop_delivery")
+            draft_feedback = {}
+            if record.get("provider") == "codex_desktop" and delivery in ("manual", "draft"):
+                draft_feedback = {
+                    "desktop_delivery": delivery, "should_poll": False,
+                    "instruction": ("插件没有确认这条 Codex 草稿已发送。请核对原聊天的草稿和发送状态；"
+                                    "在客户端状态改变前，不要继续等待或另发一份。"),
+                }
             return {
+                **draft_feedback,
                 "ok": True,
                 "conversation_id": cid,
                 "done": False,
                 "status": eff,
                 "last_step_index": tr.get("last_step_index"),
-                "latest_reply": tr.get("latest_reply"),
+                "latest_reply": visible_reply,
                 "recent_tools": [
                     tname for s in (tr.get("recent_steps") or [])[-5:] for tname in (s.get("tool_names") or [])
                 ],
@@ -588,11 +891,18 @@ def wait_reply(
         if eff in ("completed", "error") and (
             after_step < 0 or has_new_reply or tr.get("last_step_index", -1) > after_step
         ):
+            restored = _finish_desktop_restore(cid, record.get("provider")) if eff == "completed" else {}
+            remaining = deadline - time.monotonic()
+            if restored.get("desktop_restore_status") == "restoring" and remaining > 0:
+                with TURN_EVENT:
+                    TURN_EVENT.wait(timeout=min(0.25, remaining))
+                continue
             return {
                 "ok": True,
                 "conversation_id": cid,
                 "done": True,
                 "status": eff,
+                **restored,
                 "last_step_index": tr.get("last_step_index"),
                 "latest_reply": tr.get("latest_reply"),
                 "recent_tools": [
@@ -603,18 +913,22 @@ def wait_reply(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {
+                **({"native_turn_status": native_status, "should_poll": True} if code_pending else {}),
                 "ok": True,
                 "conversation_id": cid,
                 "done": False,
                 "status": eff,
                 "last_step_index": tr.get("last_step_index"),
-                "latest_reply": tr.get("latest_reply"),
+                "latest_reply": visible_reply,
                 "recent_tools": [
                     tname for s in (tr.get("recent_steps") or [])[-5:] for tname in (s.get("tool_names") or [])
                 ],
             }
+        # Code history is a local file. Wake when the next read is due, instead of
+        # rounding a half-second read interval up to two 450ms waits.
+        interval = max(0, next_visible_check - time.monotonic()) if code_pending else 0.45
         with TURN_EVENT:
-            TURN_EVENT.wait(timeout=min(0.45, remaining))
+            TURN_EVENT.wait(timeout=min(interval, remaining))
 
 
 def get_history(conversation_id: str, last_n: int = 30) -> dict[str, Any]:
@@ -623,14 +937,25 @@ def get_history(conversation_id: str, last_n: int = 30) -> dict[str, Any]:
     with StateLock():
         convs = load_json_file(CONVS_FILE)
         record = convs.get(cid, {"conversation_id": cid})
+    native_status = None
+    if _pending_code(record):
+        native_status = _observe_code_turn(cid, record)
+        with StateLock():
+            record = load_json_file(CONVS_FILE).get(cid, record)
     tr = read_conv_transcript(record, cid, last_n=n, include_full_latest=True)
     eff = compute_effective_status(record, tr)
+    reply = tr.get("latest_reply")
+    if (record.get("provider") in DESKTOP_PROVIDERS
+            and tr.get("latest_user_step", -1) > tr.get("latest_reply_step", -1)):
+        reply = None
     return {
         "ok": True,
         "conversation_id": cid,
         "status": eff,
-        "conversation": record,
-        "latest_reply": tr.get("latest_reply"),
+        **({"native_turn_status": native_status} if native_status in ("unverified", "running", "completed") else {}),
+        "conversation": {**record, "desktop_can_retry": can_retry_desktop_draft(record),
+                         "last_step_index": tr.get("last_step_index")},
+        "latest_reply": reply,
         "turns": tr.get("turns") or [],
     }
 
@@ -764,12 +1089,14 @@ def list_conversations(
     }
 
 
-def check_inbox(account: str | None = None) -> dict[str, Any]:
+def check_inbox(account: str | None = None, *, include_desktop: bool = False) -> dict[str, Any]:
     with StateLock():
         convs = load_json_file(CONVS_FILE)
     pending_items: list[dict[str, Any]] = []
     for cid, rec in convs.items():
-        if not isinstance(rec, dict) or rec.get("provider") != "claude_instance":
+        if not isinstance(rec, dict) or (rec.get("provider") != "claude_instance" and not (
+            include_desktop and rec.get("provider") in DESKTOP_PROVIDERS
+        )):
             continue
         if rec.get("status") not in ("waiting_relay", "running"):
             continue
@@ -794,9 +1121,18 @@ def check_inbox(account: str | None = None) -> dict[str, Any]:
                 "project_key": rec.get("project_key"),
                 "title": rec.get("title"),
                 "collaborator_label": rec.get("collaborator_label"),
+                "provider": rec.get("provider"),
+                "desktop_url": rec.get("desktop_url"),
+                "desktop_mode": rec.get("desktop_mode", "chat"),
+                "desktop_reply_mode": rec.get("desktop_reply_mode", "mcp"),
+                "desktop_note": rec.get("desktop_note"),
+                "desktop_can_retry": can_retry_desktop_draft(rec),
+                "last_step_index": tr.get("last_step_index"),
                 "target_number": rec.get("target_number"),
                 "updated_at": rec.get("updated_at"),
                 "last_prompt": rec.get("last_prompt"),
+                "requested_model": tr.get("model") or rec.get("model") or "",
+                "requested_thinking_level": tr.get("thinking_level", rec.get("thinking_level", "")),
                 "turns": tr.get("turns") or [],
             }
         )
@@ -804,15 +1140,39 @@ def check_inbox(account: str | None = None) -> dict[str, Any]:
     return {"ok": True, "pending": pending_items}
 
 
-def reply_inbox(conversation_id: str, reply_text: str, responder: str = "") -> dict[str, Any]:
+def reply_inbox(conversation_id: str, reply_text: str, responder: str = "", *,
+                panel: bool = False, expected_step: int | None = None, receipt: str | None = None,
+                code_session_id: str | None = None, native_read: bool = False) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     text = reply_text.strip()
     if not text:
         raise ValueError("reply is required")
     now = utc_now()
     with StateLock():
+        convs = load_json_file(CONVS_FILE)
+        rec = convs.get(cid, {})
         sess = load_api_session(cid)
         turns = list(sess.get("turns") or [])
+        if (rec.get("status") != "waiting_relay" or sess.get("status") != "waiting_relay"
+                or not turns or turns[-1].get("role") != "user"):
+            raise ValueError("There is no pending relay turn.")
+        if receipt is not None:
+            from .providers.desktop_receipt import valid_receipt
+            if rec.get("provider") != "claude_desktop" or not valid_receipt(sess, receipt, native_read=native_read):
+                raise ValueError("Invalid desktop receipt")
+        elif rec.get("provider") in DESKTOP_PROVIDERS:
+            if not panel or expected_step != len(turns) - 1:
+                raise ValueError("Return the current desktop reply from the plugin inbox.")
+        elif rec.get("provider") != "claude_instance":
+            raise ValueError("This conversation is not a relay.")
+        if expected_step is not None and expected_step != len(turns) - 1:
+            raise ValueError("The conversation changed. Refresh the inbox.")
+        if code_session_id is not None:
+            if rec.get("desktop_mode") != "code" or sess.get("code_session_id") not in (None, "", code_session_id):
+                raise ValueError("The desktop Code session changed.")
+            sess["code_session_id"] = code_session_id
+            rec.update(desktop_thread_id=code_session_id, desktop_submitted=True, desktop_delivery_phase="submitted")
+        sess.pop("desktop_receipt", None)
         turns.append(
             {
                 "role": "assistant",
@@ -827,8 +1187,6 @@ def reply_inbox(conversation_id: str, reply_text: str, responder: str = "") -> d
         sess["error"] = None
         save_api_session(cid, sess)
 
-        convs = load_json_file(CONVS_FILE)
-        rec = convs.get(cid, {"conversation_id": cid, "created_at": now})
         rec["updated_at"] = now
         rec["status"] = "completed"
         rec["fully_idle"] = True
@@ -839,4 +1197,5 @@ def reply_inbox(conversation_id: str, reply_text: str, responder: str = "") -> d
 
     with TURN_EVENT:
         TURN_EVENT.notify_all()
-    return {"ok": True, "conversation_id": cid, "status": "completed"}
+    restored = finish_restore(cid) if rec.get("provider") == "claude_desktop" else {}
+    return {"ok": True, "conversation_id": cid, "status": "completed", **restored}

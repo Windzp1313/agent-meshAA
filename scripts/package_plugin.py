@@ -13,6 +13,7 @@ Checks:
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import py_compile
@@ -38,7 +39,40 @@ HARDCODED_PATTERNS = [
 TEXT_SUFFIXES = {".py", ".json", ".html", ".css", ".js", ".svg", ".md", ".txt"}
 
 
+def package_alias(package: Path, alias: str) -> Path:
+    """Keep the original and locally renamed plugin installable side by side."""
+    with zipfile.ZipFile(package) as src:
+        manifest = json.loads(src.read("plugin.json"))
+        manifest.update(name=alias, displayName=alias)
+        manifest["contributes"]["mcpServers"][0]["id"] = alias
+        manifest["contributes"]["views"][0].update(server=alias, title=alias)
+        dest = package.with_name(f"{alias}-{manifest['version']}.zip")
+        tool_names = re.findall(r'"name": "(mesh_[a-z_]+)"', src.read("server.py").decode())
+        names = re.compile(r"\b(?:" + "|".join(map(re.escape, tool_names)) + r")\b")
+        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as out:
+            for path in src.namelist():
+                data = src.read(path)
+                if path in ("plugin.json", "i18n.json"):
+                    obj = manifest if path == "plugin.json" else json.loads(data)
+                    if path == "i18n.json":
+                        for lang in obj.values():
+                            lang["displayName"] = alias
+                    data = (json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode()
+                elif Path(path).suffix in (".py", ".md", ".js", ".html"):
+                    text = names.sub(lambda m: alias + "_" + m[0][5:], data.decode())
+                    if path == "server.py":
+                        text = text.replace('SERVER_INFO = {"name": "agent-mesh"', f'SERVER_INFO = {{"name": "{alias}"')
+                    if path == "view/index.html":
+                        text = text.replace(">Agent Mesh<", f">{alias}<")
+                    data = text.encode()
+                out.writestr(path, data)
+        return dest
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--alias", choices=["agentmesh1"], help="Also build the separately named local plugin.")
+    args = parser.parse_args()
     errors: list[str] = []
 
     # 1. Compile all Python files
@@ -120,6 +154,11 @@ def main() -> None:
     print(f"VALIDATION PASSED ({len(mcp_server.TOOLS)} MCP tools)")
     print(f"Package : {zip_path} ({zip_path.stat().st_size} bytes)")
     print(f"SHA-256 : {sha}")
+    if args.alias:
+        alias_zip = package_alias(zip_path, args.alias)
+        alias_sha = hashlib.sha256(alias_zip.read_bytes()).hexdigest()
+        alias_zip.with_suffix(".sha256").write_text(f"{alias_sha}  {alias_zip.name}\n", encoding="utf-8")
+        print(f"Local package: {alias_zip} ({alias_sha})")
 
 
 if __name__ == "__main__":

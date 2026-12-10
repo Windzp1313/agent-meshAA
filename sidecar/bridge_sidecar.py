@@ -336,6 +336,7 @@ class SidecarHandler(BaseHTTPRequestHandler):
                     "time": utc_now(),
                     "port": self.server.server_port,
                     "default_project_id": os.environ.get("ANTIGRAVITY_PROJECT_ID") or None,
+                    "supports_followup_model": True,
                     "agentapi_available": bool(resolve_agentapi()),
                 },
             )
@@ -366,7 +367,11 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 return
             cmd = [*cmd_prefix, "new-conversation"]
             if body.get("model"):
-                cmd.append(f"--model={body['model']}")
+                model = body["model"]
+                if not isinstance(model, str) or not re.fullmatch(r"[\w./:+@-]{1,200}", model):
+                    self._send_json(400, {"ok": False, "error": "invalid model ID"})
+                    return
+                cmd.append(f"--model={model}")
             if body.get("title"):
                 safe_title = re.sub(r"[\r\n]+", " ", str(body["title"])).strip()
                 if cmd_prefix[0].lower().endswith((".bat", ".cmd")):
@@ -400,6 +405,12 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "conversation_id and message are required"})
                 return
             cmd = [*cmd_prefix, "send-message"]
+            if body.get("model"):
+                model = body["model"]
+                if not isinstance(model, str) or not re.fullmatch(r"[\w./:+@-]{1,200}", model):
+                    self._send_json(400, {"ok": False, "error": "invalid model ID"})
+                    return
+                cmd.extend(["--as-user", f"--model={model}"])
             if body.get("title"):
                 safe_title = re.sub(r"[\r\n]+", " ", str(body["title"])).strip()
                 if cmd_prefix[0].lower().endswith((".bat", ".cmd")):

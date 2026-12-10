@@ -194,7 +194,7 @@ def _run_openai_compat_turn(
 
         payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
         valid_effort = thinking_level.strip().lower()
-        if valid_effort in ("minimal", "low", "medium", "high", "xhigh"):
+        if valid_effort:
             payload["reasoning_effort"] = valid_effort
 
         headers = {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"}
@@ -235,16 +235,7 @@ def _run_openai_compat_turn(
         reasoning_text = ""
         error_msg: str | None = None
         try:
-            try:
-                obj = _post(payload)
-            except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="replace")[:500]
-                if exc.code in (400, 422) and "reasoning_effort" in payload:
-                    fb = dict(payload)
-                    fb.pop("reasoning_effort", None)
-                    obj = _post(fb)
-                else:
-                    raise RuntimeError(f"API HTTP {exc.code}: {err_body}") from exc
+            obj = _post(payload)
             choices = obj.get("choices") or []
             if choices and isinstance(choices[0], dict):
                 msg = choices[0].get("message") or {}
@@ -257,7 +248,9 @@ def _run_openai_compat_turn(
         except InterruptedError:
             return
         except urllib.error.HTTPError as exc:
-            error_msg = f"API HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:500]}"
+            with exc:
+                detail = exc.read(2048).decode("utf-8", errors="replace")[:500]
+            error_msg = f"API HTTP {exc.code}: {detail}"
         except Exception as exc:
             if handle.cancel_event.is_set():
                 return
@@ -305,7 +298,8 @@ class OpenAICompatAdapter(ProviderAdapter):
             "label": str((mcfg or {}).get("name") or raw.get("label") or mref or raw.get("default_model") or "API"),
             "model_id": str((mcfg or {}).get("model_id") or raw.get("model_id") or raw.get("default_model") or ""),
             "api_base": str((mcfg or {}).get("api_base") or raw.get("api_base") or ""),
-            "thinking_level": str((mcfg or {}).get("thinking_level") or raw.get("thinking_level") or ""),
+            "effort_override": str(raw.get("effort_override") or ""),
+            "thinking_level": str(raw.get("effort_override") or (mcfg or {}).get("thinking_level") or raw.get("thinking_level") or ""),
         }
 
     def clean_collaborator_input(
@@ -322,6 +316,7 @@ class OpenAICompatAdapter(ProviderAdapter):
             "type": "openai_compat",
             "model_ref": mref,
             "label": str(raw.get("label") or mref),
+            "effort_override": str(raw.get("effort_override") or "").strip(),
         }
 
     def start_conversation(
@@ -335,6 +330,7 @@ class OpenAICompatAdapter(ProviderAdapter):
         profile: str | None,
     ) -> dict[str, Any]:
         rt = resolve_model_runtime(collab, proj["key"])
+        rt["thinking_level"] = collab.get("thinking_level", rt["thinking_level"])
         api_base = validate_api_base(rt["api_base"])
         chosen_model = str(model or rt["model_id"] or "").strip()
         if not chosen_model:
@@ -402,7 +398,7 @@ class OpenAICompatAdapter(ProviderAdapter):
         }
         rt = resolve_model_runtime(collab_stub, str(rec.get("project_key") or ""))
         api_base = validate_api_base(rt["api_base"])
-        chosen_model = str(rt["model_id"] or rec.get("model") or "").strip()
+        chosen_model = str(rec.get("model") or rt["model_id"] or "").strip()
         if not chosen_model:
             raise RuntimeError("API session missing model")
         pre_step = read_local_session_summary(cid, last_n=1).get("last_step_index", -1)
@@ -417,7 +413,7 @@ class OpenAICompatAdapter(ProviderAdapter):
             save_json_file(CONVS_FILE, convs)
         threading.Thread(
             target=_run_openai_compat_turn,
-            args=(cid, api_base, rt["api_key"], chosen_model, rt["system_prompt"], message, rt["thinking_level"]),
+            args=(cid, api_base, rt["api_key"], chosen_model, rt["system_prompt"], message, rec.get("thinking_level", rt["thinking_level"])),
             daemon=True,
         ).start()
         return {

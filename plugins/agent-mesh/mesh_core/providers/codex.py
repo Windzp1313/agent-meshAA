@@ -206,7 +206,7 @@ def _run_codex_via_app_server(
             "input": [{"type": "text", "text": user_message}],
         }
         effort = thinking_level.strip().lower()
-        if effort in ("minimal", "low", "medium", "high", "xhigh"):
+        if effort:
             turn_params["effort"] = effort
         if model.strip():
             turn_params["model"] = model.strip()
@@ -273,7 +273,13 @@ def _run_codex_via_app_server(
 
         return True, new_tid, reply_text, "\n\n".join(reasoning_parts).strip(), None
     finally:
-        _terminate_proc(proc)
+        # Closing stdin lets the actual server exit through a Windows npm launcher.
+        # Killing just the launcher can strand a writer and block the next turn.
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=3)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            _terminate_proc(proc)
 
 
 def _run_codex_turn(
@@ -330,7 +336,7 @@ def _run_codex_turn(
                     if model.strip():
                         cmd.extend(["-m", model.strip()])
                     effort = thinking_level.strip().lower()
-                    if effort in ("minimal", "low", "medium", "high", "xhigh"):
+                    if effort:
                         cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
                     cmd.extend(["-o", str(out_file), "-"])
 

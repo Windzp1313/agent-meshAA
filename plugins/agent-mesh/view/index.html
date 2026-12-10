@@ -111,6 +111,10 @@
             </div>
             <div id="sub-api-summary" class="hint-box hidden"></div>
           </div>
+          <div class="field">
+            <label for="sub-api-thinking"><span data-i18n="thinking_label">思考等级</span></label>
+            <select id="sub-api-thinking"></select>
+          </div>
         </div>
 
         <!-- Option 2: Local Codex Desktop / CLI -->
@@ -137,11 +141,6 @@
                 <label for="sub-codex-thinking"><span data-i18n="thinking_label">思考等级</span></label>
                 <select id="sub-codex-thinking">
                   <option value="" data-i18n="follow_default">跟随默认</option>
-                  <option value="minimal">minimal</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
                 </select>
               </div>
             </div>
@@ -160,6 +159,82 @@
               通过本机 Codex CLI 无鼠标后台执行，复用已登录的 Codex 账号、模型与代理，支持多轮续聊与随时取消。
             </div>
           </div>
+        </div>
+
+        <div id="sub-codex-desktop-panel" class="hidden">
+          <div class="field">
+            <label for="codex_desktop-label" data-i18n="desktop_agent_label">协作者名称</label>
+            <input id="codex_desktop-label" placeholder="Codex Desktop" />
+          </div>
+          <div class="field">
+            <label for="codex_desktop-workspace" data-i18n="codex_proj_label">Codex 项目 / 工作目录</label>
+            <input id="codex_desktop-workspace" />
+          </div>
+          <div class="field">
+            <label for="codex_desktop-model" data-i18n="model_label">模型</label>
+            <div class="input-row">
+              <select id="codex_desktop-model"></select>
+              <button id="codex_desktop-scan" type="button" class="ghost sm" data-i18n="desktop_scan">检测客户端模型</button>
+            </div>
+            <div id="codex_desktop-custom-wrap" class="field hidden">
+              <label for="codex_desktop-custom-model" data-i18n="custom_model_label">自定义 Model ID</label>
+              <input id="codex_desktop-custom-model" autocomplete="off" />
+            </div>
+            <small id="codex_desktop-scan-status" role="status"></small>
+          </div>
+          <div class="field">
+            <label for="codex_desktop-thinking" data-i18n="thinking_label">思考等级</label>
+            <select id="codex_desktop-thinking"></select>
+            <div id="codex_desktop-custom-effort-wrap" class="hidden">
+              <label for="codex_desktop-custom-effort" data-i18n="desktop_effort_label">自定义思考等级</label>
+              <input id="codex_desktop-custom-effort" autocomplete="off" placeholder="max" />
+            </div>
+          </div>
+          <div class="hint-box" data-i18n="codex_desktop_hint"></div>
+          <label><input id="codex_desktop-auto-send" type="checkbox" /> <span data-i18n="desktop_auto_send"></span></label>
+        </div>
+        <div id="sub-claude-desktop-panel" class="hidden">
+          <div class="field">
+            <label for="claude_desktop-label" data-i18n="desktop_agent_label">协作者名称</label>
+            <input id="claude_desktop-label" placeholder="Claude Desktop" />
+          </div>
+          <div class="field">
+            <label for="claude_desktop-mode" data-i18n="desktop_mode_label">桌面模式</label>
+            <select id="claude_desktop-mode">
+              <option value="code" data-i18n="desktop_mode_code">Code（项目代码）</option>
+              <option value="chat" data-i18n="desktop_mode_chat">Chat（普通聊天）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="claude_desktop-reply-mode" data-i18n="desktop_reply_label">回复方式</label>
+            <select id="claude_desktop-reply-mode">
+              <option value="native" data-i18n="desktop_reply_native">直接读取已完成的回复</option>
+              <option value="mcp" data-i18n="desktop_reply_mcp">通过 MCP 工具回传</option>
+            </select>
+            <small id="claude_desktop-reply-hint"></small>
+          </div>
+          <div class="field">
+            <label for="claude_desktop-model" data-i18n="model_label">模型</label>
+            <div class="input-row">
+              <select id="claude_desktop-model"></select>
+              <button id="claude_desktop-scan" type="button" class="ghost sm" data-i18n="desktop_scan">检测客户端模型</button>
+            </div>
+            <div id="claude_desktop-custom-wrap" class="field hidden">
+              <label for="claude_desktop-custom-model" data-i18n="custom_model_label">自定义 Model ID</label>
+              <input id="claude_desktop-custom-model" autocomplete="off" />
+            </div>
+            <small id="claude_desktop-scan-status" role="status"></small>
+          </div>
+          <div class="field">
+            <label for="claude_desktop-thinking" data-i18n="thinking_label">思考等级</label>
+            <select id="claude_desktop-thinking"></select>
+            <div id="claude_desktop-custom-effort-wrap" class="hidden">
+              <label for="claude_desktop-custom-effort" data-i18n="desktop_effort_label">自定义思考等级</label>
+              <input id="claude_desktop-custom-effort" autocomplete="off" placeholder="max" />
+            </div>
+          </div>
+          <div class="hint-box" data-i18n="claude_desktop_hint"></div>
+          <label><input id="claude_desktop-auto-send" type="checkbox" /> <span data-i18n="desktop_auto_send"></span></label>
         </div>
 
         <!-- Option 3: Secondary Desktop Instance -->
@@ -192,10 +267,6 @@
                 <label for="sub-claude-thinking"><span data-i18n="thinking_label">思考等级</span></label>
                 <select id="sub-claude-thinking">
                   <option value="" data-i18n="follow_default">跟随默认</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="max">max</option>
                 </select>
               </div>
             </div>
@@ -227,8 +298,6 @@
                 <option value="pro">Pro (pro)</option>
                 <option value="flash">Flash (flash)</option>
                 <option value="flash_lite">Flash Lite (flash_lite)</option>
-                <option value="gemini-4-neon-high">Gemini 4 Neon High</option>
-                <option value="gemini-4-neon">Gemini 4 Neon</option>
                 <option value="__custom__" data-i18n="custom_model_opt">自定义 Model ID...</option>
               </select>
             </div>
@@ -236,11 +305,6 @@
               <label for="sub-ag-thinking"><span data-i18n="thinking_label">思考等级</span></label>
               <select id="sub-ag-thinking">
                 <option value="" data-i18n="follow_default">跟随默认</option>
-                <option value="minimal">minimal</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="xhigh">xhigh</option>
               </select>
             </div>
           </div>
@@ -356,11 +420,6 @@
             <label for="m-thinking"><span data-i18n="thinking_label">思考等级</span></label>
             <select id="m-thinking">
               <option value="" data-i18n="default_off">默认 / 关闭</option>
-              <option value="minimal">minimal</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="xhigh">xhigh</option>
             </select>
           </div>
           <div class="field mb-0">

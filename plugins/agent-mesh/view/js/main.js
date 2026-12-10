@@ -1,3 +1,4 @@
+import { bindEffortEditors, loadEfforts } from "./efforts.js";
 import { applyDomI18n, getLang, setLocale, t } from "./i18n.js";
 import {
   bindModalCallbacks,
@@ -149,6 +150,7 @@ async function discoverResources(forceRefresh) {
     state.discoveredCodexModels = data.codex_models || [];
     state.codexDefaultModel = data.codex_default_model || "";
     state.codexAvailable = !!data.codex_available;
+    await loadEfforts(forceRefresh);
     state.discoveredInstances = data.desktop_instances || [];
     state.agBridgeOnline = !!data.antigravity_bridge_online;
     document.getElementById("codex-pill").classList.toggle("hidden", !state.codexAvailable);
@@ -229,7 +231,7 @@ async function init() {
   document.getElementById("copy-ws-btn").addEventListener("click", copySelectedWorkspace);
   document.getElementById("ctrl-select").addEventListener("change", syncControllerState);
   document.getElementById("ws-select").addEventListener("change", onWorkspaceChanged);
-  document.getElementById("open-add-agent-btn").addEventListener("click", showAddAgentStep);
+  document.getElementById("open-add-agent-btn").addEventListener("click", () => showAddAgentStep());
   document.getElementById("confirm-add-agent-btn").addEventListener("click", confirmAddAgent);
 
   document.getElementById("sub-codex-sandbox").addEventListener("change", syncCodexSandboxWarn);
@@ -248,7 +250,7 @@ async function init() {
   document.getElementById("sub-ag-model").addEventListener("change", (e) => {
     document.getElementById("sub-ag-custom-model-wrap").classList.toggle("hidden", e.target.value !== "__custom__");
   });
-  document.getElementById("sub-api-select").addEventListener("change", updateApiSelectionSummary);
+  document.getElementById("sub-api-select").addEventListener("change", () => updateApiSelectionSummary());
   document.getElementById("sub-claude-inst").addEventListener("change", updateClaudeInstanceModeNote);
   document.getElementById("sub-rescan-btn").addEventListener("click", () =>
     runSafe(async () => {
@@ -337,6 +339,7 @@ async function init() {
     // standalone preview
   }
 
+  bindEffortEditors();
   await refreshAll(false);
 }
 
