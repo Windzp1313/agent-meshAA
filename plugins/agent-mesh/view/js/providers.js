@@ -9,11 +9,13 @@ function desktopProvider(type, panelId, tagClass) {
   return {
     type, panelId, tagClass, tabKey: type,
     formatCardChip(c) {
-      return { text: c.label || t(type), title: c.workspace_path || t(type) };
+      return { text: c.label || t(type), title: [c.model, c.thinking_level, c.workspace_path].filter(Boolean).join(" · ") || t(type) };
     },
     renderDraftMain(c, head, main) {
       head.appendChild(el("span", {className: "tag " + tagClass}, t(type)));
       if (c.label && c.label !== t(type)) head.appendChild(el("span", null, c.label));
+      if (c.model) head.appendChild(el("span", {className: "tag"}, c.model));
+      if (c.thinking_level) head.appendChild(el("span", {className: "tag"}, c.thinking_level));
       main.appendChild(head);
       if (c.workspace_path) main.appendChild(el("div", {className: "agent-item-sub"}, c.workspace_path));
     },

@@ -31,6 +31,7 @@ async function main() {
         {type:"antigravity", id:"saved-ag", label:"AG", project_id:"pid", model:"custom/old", thinking_level:"special"},
         {type:"claude_instance", id:"saved-instance", account_id:"in2", account_number:2, label:"#2", model:"opus", thinking_level:"max", workspace_path:"/work", has_code_access:true},
       ];
+      window.desktopScans = [];
       const projects = {test: {display_name:"Test", workspace_path:"/work", collaborators,
         controller:{account_id:"controller-offline", account_number:1, label:"Controller"}}};
       window.addEventListener("message", ({source, data:m}) => {
@@ -41,7 +42,14 @@ async function main() {
           const {name, arguments:a} = m.params;
           if (name === "mesh_list_projects") r = {projects};
           if (name === "mesh_list_models") r = {models: {f:{name:"Fable", model_id:"fable", thinking_level:"max"}}};
-          if (name === "mesh_list_efforts") r = {models:{},suggested:["high","xhigh","max"]};
+          if (name === "mesh_list_efforts") {
+            if (["claude_desktop", "codex_desktop"].includes(a.provider)) {
+              if (a.refresh) window.desktopScans.push(a.provider);
+              r = a.provider === "codex_desktop"
+                ? {models:{ "desktop-alpha": {low:"low",max:"max"}, "desktop-beta": {high:"high"} },labels:{"desktop-alpha":"Alpha"},suggested:[]}
+                : {models: a.refresh ? { "claude-fable-5-2": {low:"low",high:"high"} } : {},suggested:[]};
+            } else r = {models:{},suggested:["high","xhigh","max"]};
+          }
           if (name === "mesh_discover_projects") r = {workspace_projects:[{name:"Work",path:"/work"}]};
           if (name === "mesh_save_project") window.saved = projects[a.key] = a;
           r = {content:[{type:"text", text:JSON.stringify(r)}]};
@@ -82,12 +90,38 @@ async function main() {
       await page.locator('[data-provider="' + type + '"]').click();
       assert.equal(await page.isChecked("#" + type + "-auto-send"), type === "codex_desktop");
       await page.fill("#" + type + "-label", "My " + type);
-      if (type === "claude_desktop") await page.fill("#claude_desktop-model", "claude-fable-5-2");
+      assert.equal(await page.locator("#" + type + "-model").inputValue(), "");
+      assert.equal(await page.locator("#" + type + "-thinking").inputValue(), "");
+      if (type === "codex_desktop") {
+        await page.selectOption("#codex_desktop-model", "desktop-alpha");
+        await page.selectOption("#codex_desktop-thinking", "max");
+        await page.selectOption("#codex_desktop-model", "desktop-beta");
+        assert.equal(await page.locator("#codex_desktop-thinking").inputValue(), "");
+        assert.deepEqual(await page.locator("#codex_desktop-thinking option").evaluateAll(opts => opts.map(x => x.value)), ["","high"]);
+        await page.selectOption("#codex_desktop-model", "desktop-alpha");
+        await page.selectOption("#codex_desktop-thinking", "max");
+      } else {
+        assert.deepEqual(await host.evaluate(() => window.desktopScans), []);
+        await page.selectOption("#claude_desktop-model", "__custom__");
+        await page.fill("#claude_desktop-custom-model", "claude-fable-5-2");
+        await page.selectOption("#claude_desktop-thinking", "__custom__");
+        await page.fill("#claude_desktop-custom-effort", "high");
+        await click("claude_desktop-scan");
+        await page.waitForFunction(() => document.querySelector("#claude_desktop-model").value === "claude-fable-5-2");
+        assert.equal(await page.locator("#claude_desktop-thinking").inputValue(), "high");
+        assert.deepEqual(await host.evaluate(() => window.desktopScans), ["claude_desktop"]);
+      }
       await click("confirm-add-agent-btn");
     }
     await edit(4);
+    assert.equal(await page.locator("#codex_desktop-thinking").inputValue(), "max");
     await page.uncheck("#codex_desktop-auto-send");
     await click("confirm-add-agent-btn");
+    await edit(5);
+    assert.equal(await page.locator("#claude_desktop-thinking").inputValue(), "high");
+    await page.selectOption("#claude_desktop-model", "");
+    await click("cancel-add-agent-btn");
+    assert.match(await list.nth(5).textContent(), /claude-fable-5-2.*high/);
     await click("save-project-btn");
     await host.waitForFunction(() => !!window.saved);
     const saved = await host.evaluate(() => window.saved.collaborators);
@@ -102,12 +136,15 @@ async function main() {
     assert.equal(saved[3].workspace_path, "/work");
     assert.equal(saved[4].workspace_path, "/work");
     assert.equal(saved[4].desktop_auto_send, false);
+    assert.equal(saved[4].model, "desktop-alpha");
+    assert.equal(saved[4].thinking_level, "max");
     assert.equal(saved[5].type, "claude_desktop");
     assert.equal(saved[5].desktop_auto_send, false);
     assert.equal(saved[5].model, "claude-fable-5-2");
+    assert.equal(saved[5].thinking_level, "high");
     assert.equal(await host.evaluate(() => window.saved.controller.account_id), "controller-offline");
     assert.deepEqual(errors, []);
-    console.log("Browser passed: literal efforts, edit/cancel, persisted settings, offline entries and both standalone desktops.");
+    console.log("Browser passed: literal efforts, edit/cancel, desktop model/effort detection, manual entry and no automatic desktop scan.");
   } finally {
     await browser.close();
   }

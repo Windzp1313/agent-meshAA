@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from ..discovery import resolve_codex_cli
+from ..efforts import _codex_entries, resolve_effort
 from ..security import validate_conversation_id
 from ..storage import (
     CONVS_FILE,
@@ -28,7 +29,7 @@ from ..storage import (
     utc_now,
 )
 from .base import ProviderAdapter, ProviderMeta, read_local_session_summary
-from .desktop_composer import fill_codex_followup, submit_visible_draft
+from .desktop_composer import _pwsh, fill_codex_followup, submit_visible_draft
 
 _GUIDE = "Open the desktop chat, review the draft, then send. If it is not prefilled, paste desktop_prompt. You can return the reply manually."
 _TRACKING: set[tuple[str, str]] = set()
@@ -357,6 +358,30 @@ def _watch(rec):
     threading.Thread(target=worker, daemon=True).start()
 
 
+def configure_codex_draft(prompt, anchor, submit, model, effort):
+    """Set and verify choices in the exact native draft. Never fall back to an unverified send."""
+    pwsh = _pwsh() if os.name == "nt" else None
+    if not pwsh:
+        return {}
+    labels = {k: str(v.get("display_name") or k) for k, v in _codex_entries().items()}
+    if model:
+        labels.setdefault(model, model)
+    request = {"app": "codex", "prompt": prompt, "anchor": anchor, "submit": submit,
+               "codex_settings": True, "model": model, "effort": effort, "known_models": labels, "seconds": 14}
+    script = Path(__file__).with_name("windows_composer.ps1")
+    try:
+        proc = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)],
+                              input=json.dumps(request), encoding="utf-8", capture_output=True,
+                              timeout=22, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = json.loads(proc.stdout) if proc.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    if (not isinstance(result, dict) or result.get("applied") is not True
+            or result.get("delivery") not in ({"draft", "submitted"} if submit else {"draft"})):
+        return {}
+    return result
+
+
 class CodexDesktopAdapter(ProviderAdapter):
     meta = ProviderMeta("codex_desktop", "Codex Desktop", "codex", True, False)
 
@@ -366,6 +391,8 @@ class CodexDesktopAdapter(ProviderAdapter):
     def clean_collaborator_input(self, raw, idx, project_workspace):
         return {
             "type": "codex_desktop",
+            "model": str(raw.get("model") or "").strip(),
+            "thinking_level": str(raw.get("thinking_level") or "").strip(),
             "id": str(raw.get("id") or f"codex_desktop:{idx+1}"),
             "label": str(raw.get("label") or "Codex Desktop"),
             "workspace_path": str(raw.get("workspace_path") or project_workspace or ""),
@@ -375,11 +402,11 @@ class CodexDesktopAdapter(ProviderAdapter):
     def start_conversation(
         self, proj, collab, prompt, title, project_dir, model, profile
     ):
-        if model:
-            raise ValueError("Choose the model and effort in Codex Desktop.")
         now = utc_now()
         rec = {
             "provider": "codex_desktop",
+            "model": model or collab.get("model") or "",
+            "thinking_level": collab.get("thinking_level") or "",
             "conversation_id": str(uuid.uuid4()),
             "project_key": proj["key"],
             "collaborator_id": collab["id"],
@@ -398,6 +425,9 @@ class CodexDesktopAdapter(ProviderAdapter):
         return self._dispatch(rec, message, new=False)
 
     def _dispatch(self, rec, prompt, *, new):
+        model = str(rec.get("model") or "")
+        effort = resolve_effort("codex_desktop", model, rec.get("thinking_level") or "")
+        receipt = {}
         marker = f"[mesh-{uuid.uuid4()}]"
         draft = marker + "\n" + prompt
         cid = validate_conversation_id(rec["conversation_id"])
@@ -448,6 +478,13 @@ class CodexDesktopAdapter(ProviderAdapter):
                 _open(url)
             if long_draft:
                 note = "内容超出桌面链接的长度限制。请在指定工作目录的 Codex Desktop 新聊天里粘贴完整草稿。"
+            elif model or effort:
+                receipt = configure_codex_draft(draft, "" if new else anchor, auto, model, effort)
+                delivery = receipt.get("delivery", "manual")
+                if not receipt.get("applied"):
+                    note = "未能在 Codex Desktop 核实指定的模型与思考等级，未自动发送。请在原聊天核对设置与完整草稿。"
+                elif delivery == "draft":
+                    note = "已在 Codex Desktop 切换并核实模型和思考等级。请核对草稿后发送。"
             elif new:
                 delivery = (
                     "submitted"
@@ -483,6 +520,8 @@ class CodexDesktopAdapter(ProviderAdapter):
             "status": status,
             "previous_step_index": previous,
             "desktop_delivery": delivery,
+            "desktop_settings_applied": bool(receipt.get("applied")),
+            "desktop_previous_settings": receipt.get("previous") or {},
             "desktop_note": note,
             "instruction": note,
             "desktop_url": _url(tid) if tid else None,

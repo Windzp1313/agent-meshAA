@@ -504,9 +504,11 @@ def create_conversation(
     collab = dict(collab)
     if thinking_level is not None:
         collab["thinking_level"] = thinking_level
+    if model is not None and collab["type"] in DESKTOP_PROVIDERS:
+        collab["model"] = model.strip()
     selected = model or collab.get("model") or collab.get("model_id") or ""
-    if collab["type"] in DESKTOP_PROVIDERS and (model or collab.get("thinking_level") or profile):
-        raise ValueError("Choose the model and effort in the desktop client.")
+    if collab["type"] in DESKTOP_PROVIDERS and profile:
+        raise ValueError("Switch accounts in the desktop client before starting a chat.")
     resolve_effort(collab["type"], selected, collab.get("thinking_level", ""))
     return adapter.start_conversation(
         proj=proj,
@@ -539,10 +541,12 @@ def send_message(
     if scope not in ("turn", "conversation"):
         raise ValueError("scope must be turn or conversation")
     previous_model = rec.get("model") or ""
-    selected = previous_model if model is None else model.strip()
-    level = rec.get("thinking_level", "") if thinking_level is None else thinking_level.strip()
-    if prov in DESKTOP_PROVIDERS and (model or thinking_level):
-        raise ValueError("Choose the model and effort in the desktop client.")
+    desktop = prov in DESKTOP_PROVIDERS
+    restore = (rec.get("desktop_restore") or {}) if desktop else {}
+    base_model = previous_model or restore.get("model", "")
+    base_level = rec.get("thinking_level") or restore.get("thinking_level", "")
+    selected = base_model if model is None else model.strip()
+    level = base_level if thinking_level is None else thinking_level.strip()
     resolve_effort(prov, selected, level)
     changing = model is not None or thinking_level is not None
     if prov == "antigravity" and changing and scope == "turn" and not previous_model:
@@ -550,6 +554,11 @@ def send_message(
     # Pass a copy so a one-turn override cannot alter the saved conversation defaults.
     effective = dict(rec, model=selected, thinking_level=level)
     effective["_override_model"] = changing or bool(rec.get("restore_model"))
+    if desktop:
+        effective["_require_desktop_previous"] = bool(scope == "turn" and changing and (
+            (model is not None and model != base_model and (not base_model or not base_level))
+            or (thinking_level is not None and thinking_level != base_level and not base_level)
+        ))
     restore_codex = None
     if prov == "codex":
         if changing and scope == "turn":
@@ -564,12 +573,28 @@ def send_message(
         project_dir=project_dir,
     )
 
-    if result.get("ok") and (changing or rec.get("restore_model") or rec.get("restore_codex")):
+    applied = not desktop or result.get("desktop_settings_applied") is True or (
+        not selected and not level and scope == "conversation"
+    )
+    if result.get("ok") and applied and (changing or restore or rec.get("restore_model") or rec.get("restore_codex")):
         with StateLock():
             convs = load_json_file(CONVS_FILE)
             current = convs.get(cid, {})
             if scope == "conversation" and changing:
-                current.update(model=selected, thinking_level=level)
+                if not desktop or model is not None:
+                    current["model"] = selected
+                if not desktop or thinking_level is not None:
+                    current["thinking_level"] = level
+            if desktop:
+                if scope == "turn" and changing:
+                    prior = result.get("desktop_previous_settings") or {}
+                    # Keep the baseline across consecutive temporary overrides.
+                    current["desktop_restore"] = {
+                        "model": base_model or prior.get("model", ""),
+                        "thinking_level": base_level or prior.get("thinking_level", ""),
+                    }
+                else:
+                    current.pop("desktop_restore", None)
             if prov == "codex":
                 if restore_codex:
                     current["restore_codex"] = restore_codex

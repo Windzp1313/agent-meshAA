@@ -47,7 +47,7 @@ def resolve_text_input(text: str | None, file_path: str | None, label: str) -> s
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "mesh_list_efforts",
-        "description": "List detected and user-configured thinking levels by model for one provider.",
+        "description": "List detected and user-configured thinking levels by model. An explicit desktop refresh may open its model picker.",
         "inputSchema": {"type": "object", "required": ["provider"], "properties": {
             "provider": {"type": "string", "enum": list(efforts.PROVIDERS)},
             "refresh": {"type": "boolean"}
@@ -210,7 +210,7 @@ TOOLS: list[dict[str, Any]] = [
                 "conversation_id": {"type": "string", "description": "Target conversation UUID."},
                 "message": {"type": "string", "description": "Follow-up message text (use message_file for messages longer than 3000 bytes)."},
                 "message_file": {"type": "string", "description": "Relative path inside the active workspace folder to a UTF-8 file containing a longer message (max 512 KiB)."},
-                "model": {"type": "string", "description": "Optional model override on the same provider and endpoint."},
+                "model": {"type": "string", "description": "Optional model on the same provider. Desktop targets verify selections in the native composer."},
                 "thinking_level": {"type": "string", "description": "Override reasoning effort for the next turn."},
                 "scope": {"type": "string", "enum": ["turn", "conversation"], "description": "Default turn. Use conversation only when asked to change later turns too."},
                 "title": {"type": "string", "description": "Optional short message title."},
@@ -370,9 +370,11 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "mesh_list_efforts":
         provider = args["provider"]
-        return {"ok": True, "models": efforts.catalog(provider, args.get("refresh", False)),
-                "labels": efforts.ag_labels() if provider == "antigravity" else {},
-                "suggested": efforts.SUGGESTED[provider]}
+        models = efforts.catalog(provider, args.get("refresh", False))
+        labels = efforts.ag_labels() if provider == "antigravity" else {}
+        if provider == "codex_desktop":
+            labels = efforts.codex_desktop_labels()
+        return {"ok": True, "models": models, "labels": labels, "suggested": efforts.SUGGESTED[provider]}
     if name == "mesh_save_efforts":
         return efforts.save_options(args["provider"], args["model"], args["levels"])
 

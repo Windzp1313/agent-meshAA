@@ -27,6 +27,7 @@ from ..storage import (
     utc_now,
 )
 from .base import ProviderAdapter, ProviderMeta
+from .claude_settings import apply_settings
 from .desktop_composer import fill_claude_followup, submit_visible_draft
 from .desktop_receipt import with_reply_request
 
@@ -87,7 +88,9 @@ def open_desktop_chat(
     )
     prompt = with_reply_request(cid, turns[-1]["content"]) if pending else ""
     expected = str(session.get("model") or "")
-    result = {"ok": True, "desktop_opened": False, "prefilled": False, "sent": False}
+    effort = str(session.get("thinking_level") or "")
+    result = {"ok": True, "desktop_opened": False, "prefilled": False, "sent": False,
+              "desktop_settings_applied": False}
     if not _dispatch and prompt:
         result["desktop_draft"] = prompt
     bound = rec.get("desktop_url")
@@ -128,31 +131,41 @@ def open_desktop_chat(
             "instruction": "系统未能打开 Claude Desktop。请手动打开客户端，从插件复制完整草稿；草稿仍保留。",
         }
     result["desktop_opened"] = bool(link)
-    if _dispatch and pending and len(turns) > 1:
-        auto_send = rec.get("desktop_auto_send") is True
-        action = fill_claude_followup(
-            prompt, f"conversation_id={cid} and receipt=", auto_send, expected
-        )
-        result["prefilled"] = action in ("draft", "submitted")
-        result["sent"] = action == "submitted"
-        result["desktop_opened"] = bool(link) or result["prefilled"]
-        if result["sent"]:
-            instruction = "已在确认匹配的原 Claude 聊天中调用发送，等待回复回传。"
-        elif result["prefilled"]:
-            instruction = "已在确认匹配的原聊天填入追问，请核对草稿与所选模型后发送。"
-        if expected and not result["sent"]:
-            instruction += f" 请确认当前模型为 {expected}。"
-        result["instruction"] = instruction
-        return result
-    if _dispatch and rec.get("desktop_auto_send") is True and result["prefilled"]:
-        if submit_visible_draft("claude", prompt, expected_model=expected):
-            instruction = "已在 Claude Desktop 调用发送，等待桌面端回传。"
-            result["sent"] = True
-        else:
-            target = f"或预期模型 {expected!r}" if expected else ""
-            instruction = f"未能核实完整草稿、发送按钮{target}。请在 Claude Desktop 核对后手动发送。"
-    elif pending and expected:
-        instruction += f" 请在客户端核对预期模型 {expected}。"
+    if _dispatch and pending:
+        if len(turns) > 1:
+            # Fill the uniquely identified original chat first, without sending.
+            # Both the picker and the send guard must later match this exact draft.
+            action = fill_claude_followup(prompt, f"conversation_id={cid} and receipt=", False, "")
+            result["prefilled"] = action == "draft"
+            result["desktop_opened"] = bool(link) or result["prefilled"]
+            if result["prefilled"]:
+                instruction = "已在原 Claude 聊天中填入追问。"
+        if result["prefilled"]:
+            selected_model, selected_effort = expected, effort
+            if expected or effort or rec.get("desktop_auto_send") is True:
+                choice = apply_settings(prompt, expected, effort, session.get("require_previous"))
+                if not choice.get("ok"):
+                    detail = choice.get("error") or "无法核实所选模型或思考等级。"
+                    result["instruction"] = f"草稿尚未发送。{detail}"
+                    return result
+                selected = choice["selected"]
+                selected_model, selected_effort = selected["model"], selected["thinking_level"]
+                result.update(desktop_settings_applied=True, desktop_previous_settings=choice["previous"],
+                              desktop_selected_settings=selected)
+                instruction = f"已在 Claude Desktop 选择 {selected_model} {selected_effort}。"
+            if rec.get("desktop_auto_send") is True:
+                with StateLock():
+                    current = load_api_session(cid)
+                    still_pending = (current.get("status") == "waiting_relay"
+                                     and current.get("turns") == turns)
+                if still_pending and submit_visible_draft("claude", prompt, expected_model=selected_model,
+                                                          expected_effort=selected_effort):
+                    result["sent"] = True
+                    instruction += " 已通过客户端发送，等待回传。"
+                else:
+                    instruction += " 未能核实完整草稿、发送按钮或当前设置，插件没有确认发送。"
+            else:
+                instruction += " 请在客户端确认并发送。"
     result["instruction"] = instruction
     return result
 
@@ -183,7 +196,9 @@ def _queue(
                 "step_index": len(turns),
             }
         )
-        sess.update(status="waiting_relay", error=None, model=rec.get("model") or "")
+        sess.update(status="waiting_relay", error=None, model=rec.get("model") or "",
+                    thinking_level=rec.get("thinking_level") or "",
+                    require_previous=bool(rec.get("_require_desktop_previous")))
         item.update(
             status="waiting_relay",
             updated_at=now,
@@ -229,6 +244,7 @@ class ClaudeDesktopAdapter(ProviderAdapter):
             "type": self.meta.type_id,
             "id": str(raw.get("id") or "claude-desktop"),
             "model": str(raw.get("model") or "").strip(),
+            "thinking_level": str(raw.get("thinking_level") or "").strip().lower(),
             "desktop_auto_send": raw.get("desktop_auto_send") is True,
             "label": str(raw.get("label") or "Claude Desktop").strip()
             or "Claude Desktop",
@@ -240,8 +256,6 @@ class ClaudeDesktopAdapter(ProviderAdapter):
     def start_conversation(
         self, proj, collab, prompt, title, project_dir, model, profile
     ):
-        if collab.get("thinking_level"):
-            raise ValueError("请在 Claude Desktop 选择模型和思考等级。")
         return _queue(
             {
                 "conversation_id": str(uuid.uuid4()),
@@ -250,6 +264,7 @@ class ClaudeDesktopAdapter(ProviderAdapter):
                 "collaborator_id": collab["id"],
                 "collaborator_label": collab["label"],
                 "model": model or collab.get("model") or "",
+                "thinking_level": collab.get("thinking_level") or "",
                 "desktop_auto_send": collab.get("desktop_auto_send") is True,
                 "title": title or collab["label"],
                 "created_at": utc_now(),
@@ -260,6 +275,4 @@ class ClaudeDesktopAdapter(ProviderAdapter):
         )
 
     def send_followup(self, conversation_id, rec, message, title, project_dir):
-        if rec.get("thinking_level"):
-            raise ValueError("请在 Claude Desktop 选择模型和思考等级。")
         return _queue(dict(rec, conversation_id=conversation_id), message, new=False)

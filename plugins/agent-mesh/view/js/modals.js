@@ -1,4 +1,4 @@
-import { syncApiCollaboratorEffort, syncEffort } from "./efforts.js";
+import { desktopEffort, desktopModel, populateDesktopSettings, syncApiCollaboratorEffort, syncEffort } from "./efforts.js";
 import { getLang, statusLabel, t, thinkingLabel } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
 import { desktopActions } from "./desktop-chat.js";
@@ -341,9 +341,8 @@ export function populateAddAgentPanel() {
       editing?.desktop_auto_send ?? (state.addAgentType === "codex_desktop");
     if (state.addAgentType === "codex_desktop") {
       document.getElementById("codex_desktop-workspace").value = editing?.workspace_path || primaryWs;
-    } else {
-      document.getElementById("claude_desktop-model").value = editing?.model || "";
     }
+    populateDesktopSettings(state.addAgentType, editing?.model || "", editing?.thinking_level || "");
     return;
   }
 
@@ -523,11 +522,17 @@ export async function confirmAddAgent() {
       const entry = {
         id: type + ":" + slugKey(label), type, label,
         desktop_auto_send: document.getElementById(type + "-auto-send").checked,
+        model: desktopModel(type),
+        thinking_level: desktopEffort(type),
       };
       if (type === "codex_desktop") {
         entry.workspace_path = document.getElementById("codex_desktop-workspace").value.trim() || currentPrimaryWorkspace();
-      } else {
-        entry.model = document.getElementById("claude_desktop-model").value.trim();
+      }
+      if (!entry.model && document.getElementById(type + "-model").value === "__custom__") {
+        throw new Error(t("custom_model_label"));
+      }
+      if (document.getElementById(type + "-thinking").value === "__custom__" && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(entry.thinking_level)) {
+        throw new Error(t("desktop_effort_label") + " (low, medium, high, xhigh, max…)");
       }
       applyAgent(entry, (c) => c.type === type && c.label === label);
     } else if (state.addAgentType === "antigravity") {

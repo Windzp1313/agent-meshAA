@@ -1,10 +1,13 @@
 import { getLang, t } from "./i18n.js";
 import { callTool } from "./rpc.js";
+import { isExternalDesktop } from "./providers.js";
 import { el, state, withBusy } from "./state.js";
 
 const catalogs = {};
 const fields = {
   codex: ["sub-codex-model", "sub-codex-thinking"],
+  codex_desktop: ["codex_desktop-model", "codex_desktop-thinking"],
+  claude_desktop: ["claude_desktop-model", "claude_desktop-thinking"],
   antigravity: ["sub-ag-model", "sub-ag-thinking"],
   claude_instance: ["sub-claude-model", "sub-claude-thinking"],
   openai_compat: ["m-id", "m-thinking"],
@@ -13,7 +16,36 @@ const fields = {
 const byId = (id) => document.getElementById(id);
 const local = (zh, en) => getLang() === "zh" ? zh : en;
 
+export function desktopModel(type) {
+  const selected = byId(type + "-model").value;
+  return selected === "__custom__" ? byId(type + "-custom-model").value.trim() : selected;
+}
+
+export function desktopEffort(type) {
+  const selected = byId(type + "-thinking").value;
+  return selected === "__custom__" ? byId(type + "-custom-effort").value.trim() : selected;
+}
+
+export function populateDesktopSettings(type, model, level) {
+  const catalog = catalogs[type] || {};
+  const models = Object.keys(catalog.models || {});
+  const select = byId(type + "-model");
+  select.replaceChildren(el("option", {value: ""}, t("desktop_follow")));
+  for (const id of models) select.appendChild(el("option", {value: id}, catalog.labels?.[id] || id));
+  select.appendChild(el("option", {value: "__custom__"}, t("desktop_model_custom")));
+  const custom = model === "__custom__" || (model && !models.includes(model));
+  select.value = custom ? "__custom__" : model;
+  byId(type + "-custom-wrap").classList.toggle("hidden", !custom);
+  byId(type + "-custom-model").value = custom && model !== "__custom__" ? model : "";
+  syncEffort(type, level);
+  byId(type + "-scan-status").textContent = catalog.note || (!models.length
+    ? local("暂无模型列表。打开客户端后点击检测，或手动输入模型 ID。",
+            "No model list yet. Open the app and detect models, or enter a model ID.")
+    : local("可选模型数 ", "Available models ") + models.length);
+}
+
 function selectedModel(provider) {
+  if (isExternalDesktop(provider)) return desktopModel(provider);
   let model = byId(fields[provider][0]).value.trim();
   if (provider === "codex" && !model) model = state.codexDefaultModel;
   if (provider === "antigravity" && model === "__custom__") model = byId("sub-ag-custom-model").value.trim();
@@ -22,7 +54,15 @@ function selectedModel(provider) {
 
 export async function loadEfforts(refresh = false) {
   await Promise.all(Object.keys(fields).map(async (provider) => {
-    catalogs[provider] = await callTool("mesh_list_efforts", {provider, refresh});
+    if (isExternalDesktop(provider)) {
+      // The explicit per-app scan below is the only action that may operate its menus.
+      if (!catalogs[provider]) {
+        const cached = await callTool("mesh_list_efforts", {provider, refresh: false}).catch(() => ({}));
+        catalogs[provider] ??= cached;
+      }
+    } else {
+      catalogs[provider] = await callTool("mesh_list_efforts", {provider, refresh});
+    }
   }));
   const ag = byId("sub-ag-model");
   const custom = ag.querySelector('option[value="__custom__"]');
@@ -40,7 +80,12 @@ export async function loadEfforts(refresh = false) {
   }
   ag.value = selected;
   state.discoveredCodexModels = [...new Set([...state.discoveredCodexModels, ...Object.keys(catalogs.codex.models)])];
-  for (const provider of Object.keys(fields)) syncEffort(provider);
+  for (const provider of Object.keys(fields)) {
+    if (isExternalDesktop(provider)) {
+      const selected = desktopModel(provider) || byId(provider + "-model").value;
+      populateDesktopSettings(provider, selected, desktopEffort(provider));
+    } else syncEffort(provider);
+  }
 }
 
 function fillLevels(field, levels, previous, defaultLabel, keepSaved) {
@@ -65,7 +110,14 @@ export function syncEffort(provider, preferred) {
   const configured = Object.hasOwn(data.models || {}, model) ? data.models[model] : null;
   const levels = configured ? Object.keys(configured) : (data.suggested || []);
   const previous = preferred === undefined ? field.value : preferred;
-  fillLevels(field, levels, previous, t("follow_default"), preferred !== undefined);
+  fillLevels(field, levels, previous, t(isExternalDesktop(provider) ? "desktop_follow" : "follow_default"), preferred !== undefined);
+  if (isExternalDesktop(provider)) {
+    if (!levels.length) {
+      field.appendChild(el("option", {value: "__custom__"}, t("desktop_effort_custom")));
+    }
+    byId(provider + "-custom-effort-wrap").classList.toggle("hidden", field.value !== "__custom__");
+    byId(provider + "-custom-effort").value = "";
+  }
   const hint = byId(field.id + "-hint");
   if (hint) hint.textContent = configured || !levels.length ? "" : local("建议档位，以模型服务实际支持为准。", "Suggested values; support depends on the provider.");
   const editor = byId(field.id + "-levels");
@@ -88,8 +140,30 @@ export function bindEffortEditors() {
     const save = el("button", {type: "button", className: "ghost sm"}, local("保存档位（留空恢复自动）", "Save levels (empty resets)"));
     details.append(summary, label, input, save);
     const hint = el("small", {id: effortId + "-hint"});
-    select.after(hint, details);
-    const update = () => syncEffort(provider, "");
+    const after = isExternalDesktop(provider) ? byId(provider + "-custom-effort-wrap") : select;
+    after.after(hint, details);
+    if (isExternalDesktop(provider)) {
+      select.addEventListener("change", () => {
+        const custom = select.value === "__custom__";
+        byId(provider + "-custom-effort-wrap").classList.toggle("hidden", !custom);
+        if (custom) byId(provider + "-custom-effort").focus();
+      });
+      const scan = byId(provider + "-scan");
+      scan.addEventListener("click", () => withBusy(scan, async () => {
+        byId(provider + "-scan-status").textContent = t("scanning_btn");
+        try {
+          catalogs[provider] = await callTool("mesh_list_efforts", {provider, refresh: true});
+        } finally {
+          const selected = desktopModel(provider) || byId(modelId).value;
+          populateDesktopSettings(provider, selected, desktopEffort(provider));
+        }
+      }));
+      byId(provider + "-custom-model").addEventListener("input", () => syncEffort(provider, ""));
+    }
+    const update = () => {
+      if (isExternalDesktop(provider)) byId(provider + "-custom-wrap").classList.toggle("hidden", byId(modelId).value !== "__custom__");
+      syncEffort(provider, "");
+    };
     byId(modelId).addEventListener("input", update);
     byId(modelId).addEventListener("change", update);
     if (provider === "antigravity") byId("sub-ag-custom-model").addEventListener("input", update);

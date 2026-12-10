@@ -24,9 +24,9 @@ def _pwsh() -> str | None:
 
 
 def submit_visible_draft(
-    app: str, prompt: str, *, timeout: int = 8, expected_model: str = ""
+    app: str, prompt: str, *, timeout: int = 8, expected_model: str = "", expected_effort: str = ""
 ) -> bool:
-    return _composer(app, prompt, timeout, expected_model=expected_model) == "submitted"
+    return _composer(app, prompt, timeout, expected_model=expected_model, expected_effort=expected_effort) == "submitted"
 
 
 def fill_codex_followup(prompt: str, anchor: str, submit: bool) -> str:

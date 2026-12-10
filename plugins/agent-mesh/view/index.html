@@ -170,6 +170,26 @@
             <label for="codex_desktop-workspace" data-i18n="codex_proj_label">Codex 项目 / 工作目录</label>
             <input id="codex_desktop-workspace" />
           </div>
+          <div class="field">
+            <label for="codex_desktop-model" data-i18n="model_label">模型</label>
+            <div class="input-row">
+              <select id="codex_desktop-model"></select>
+              <button id="codex_desktop-scan" type="button" class="ghost sm" data-i18n="desktop_scan">检测客户端模型</button>
+            </div>
+            <div id="codex_desktop-custom-wrap" class="field hidden">
+              <label for="codex_desktop-custom-model" data-i18n="custom_model_label">自定义 Model ID</label>
+              <input id="codex_desktop-custom-model" autocomplete="off" />
+            </div>
+            <small id="codex_desktop-scan-status" role="status"></small>
+          </div>
+          <div class="field">
+            <label for="codex_desktop-thinking" data-i18n="thinking_label">思考等级</label>
+            <select id="codex_desktop-thinking"></select>
+            <div id="codex_desktop-custom-effort-wrap" class="hidden">
+              <label for="codex_desktop-custom-effort" data-i18n="desktop_effort_label">自定义思考等级</label>
+              <input id="codex_desktop-custom-effort" autocomplete="off" placeholder="max" />
+            </div>
+          </div>
           <div class="hint-box" data-i18n="codex_desktop_hint"></div>
           <label><input id="codex_desktop-auto-send" type="checkbox" /> <span data-i18n="desktop_auto_send"></span></label>
         </div>
@@ -179,8 +199,24 @@
             <input id="claude_desktop-label" placeholder="Claude Desktop" />
           </div>
           <div class="field">
-            <label for="claude_desktop-model" data-i18n="claude_desktop_expected_model">预期模型（可选，仅用于自动发送校验）</label>
-            <input id="claude_desktop-model" placeholder="claude-fable-5-2" />
+            <label for="claude_desktop-model" data-i18n="model_label">模型</label>
+            <div class="input-row">
+              <select id="claude_desktop-model"></select>
+              <button id="claude_desktop-scan" type="button" class="ghost sm" data-i18n="desktop_scan">检测客户端模型</button>
+            </div>
+            <div id="claude_desktop-custom-wrap" class="field hidden">
+              <label for="claude_desktop-custom-model" data-i18n="custom_model_label">自定义 Model ID</label>
+              <input id="claude_desktop-custom-model" autocomplete="off" />
+            </div>
+            <small id="claude_desktop-scan-status" role="status"></small>
+          </div>
+          <div class="field">
+            <label for="claude_desktop-thinking" data-i18n="thinking_label">思考等级</label>
+            <select id="claude_desktop-thinking"></select>
+            <div id="claude_desktop-custom-effort-wrap" class="hidden">
+              <label for="claude_desktop-custom-effort" data-i18n="desktop_effort_label">自定义思考等级</label>
+              <input id="claude_desktop-custom-effort" autocomplete="off" placeholder="max" />
+            </div>
           </div>
           <div class="hint-box" data-i18n="claude_desktop_hint"></div>
           <label><input id="claude_desktop-auto-send" type="checkbox" /> <span data-i18n="desktop_auto_send"></span></label>

@@ -117,6 +117,50 @@ class ModelEfforts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsupported effort"):
                 run(thinking_level="unknown")
 
+    def test_codex_desktop_options_exclude_hidden_and_keep_effortless_models(self):
+        entries = {
+            "one": {"display_name": "One", "supported_reasoning_levels": [{"effort": "max"}]},
+            "private": {"visibility": "hide", "supported_reasoning_levels": [{"effort": "low"}]},
+            "fast": {"visibility": "list"},
+        }
+        with patch.object(efforts, "_codex_entries", return_value=entries):
+            data = call("mesh_list_efforts", {"provider": "codex_desktop"})
+            self.assertEqual(data["models"], {"one": {"max": "max"}, "fast": {}})
+            self.assertEqual(data["labels"], {"one": "One", "fast": "fast"})
+            self.assertIn("private", efforts.catalog("codex"))
+            call("mesh_save_efforts", {"provider":"codex_desktop", "model":"local", "levels":{"custom":"custom"}})
+            self.assertEqual(efforts.resolve_effort("codex_desktop", "local", "custom"), "custom")
+            self.assertNotIn("local", efforts.catalog("codex"))
+
+    def test_desktop_followup_scopes_and_failed_selection(self):
+        for provider in ("codex_desktop", "claude_desktop"):
+            with self.subTest(provider=provider):
+                cid = str(uuid.uuid4())
+                save_json_file(CONVS_FILE, {cid: {"provider": provider, "model": "", "thinking_level": ""}})
+                before = {"model": "native-model", "thinking_level": "low"}
+                adapter = engine.get_provider(provider)
+                with patch.object(efforts, "catalog", return_value={}), patch.object(adapter, "send_followup") as send:
+                    send.return_value = {"ok": True, "desktop_settings_applied": True,
+                                         "desktop_previous_settings": before}
+                    engine.send_message(cid, "temporary", model="custom", thinking_level="max")
+                    self.assertTrue(send.call_args.kwargs["rec"]["_require_desktop_previous"])
+                    self.assertEqual(load_json_file(CONVS_FILE)[cid]["desktop_restore"], before)
+                    engine.send_message(cid, "another temporary", thinking_level="high")
+                    self.assertEqual(load_json_file(CONVS_FILE)[cid]["desktop_restore"], before)
+                    engine.send_message(cid, "normal turn")
+                    self.assertEqual(send.call_args.kwargs["rec"]["model"], "native-model")
+                    self.assertEqual(send.call_args.kwargs["rec"]["thinking_level"], "low")
+                    self.assertNotIn("desktop_restore", load_json_file(CONVS_FILE)[cid])
+                    send.return_value = {"ok": True, "desktop_settings_applied": False}
+                    engine.send_message(cid, "could not switch", model="unknown", scope="conversation")
+                    self.assertEqual(load_json_file(CONVS_FILE)[cid]["model"], "")
+                    send.return_value = {"ok": True, "desktop_settings_applied": True}
+                    engine.send_message(cid, "keep change", model="native-model", thinking_level="high",
+                                        scope="conversation")
+                    engine.send_message(cid, "next")
+                    self.assertEqual(send.call_args.kwargs["rec"]["thinking_level"], "high")
+                    self.assertEqual(send.call_args.kwargs["rec"]["model"], "native-model")
+
     def test_project_api_effort_inherits_or_overrides_model(self):
         adapter = OpenAICompatAdapter()
         model = {"f": {"model_id": "model-f", "thinking_level": "high"}}

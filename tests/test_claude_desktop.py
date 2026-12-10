@@ -58,6 +58,13 @@ class ClaudeDesktopTests(unittest.TestCase):
         self.fill = stack.enter_context(
             patch.object(self.d, "fill_claude_followup", return_value="manual")
         )
+        self.select = stack.enter_context(patch.object(
+            self.d, "apply_settings", side_effect=lambda prompt, model, effort, restore: {
+                "ok": True,
+                "previous": {"model":"sonnet", "thinking_level":"medium"},
+                "selected": {"model":model or "sonnet", "thinking_level":effort or "medium"},
+            }
+        ))
         self.adapter = self.d.ClaudeDesktopAdapter()
 
     def start(self, prompt="提问 & abc?#\n下一行", **settings):
@@ -145,7 +152,7 @@ class ClaudeDesktopTests(unittest.TestCase):
         expected = "claude-fable-5-2"
         result = self.start("test", desktop_auto_send=True, model=expected)
         self.submit.assert_called_once_with(
-            "claude", "test [test return receipt]", expected_model=expected
+            "claude", "test [test return receipt]", expected_model=expected, expected_effort="medium"
         )
         self.assertIn(expected, result["instruction"])
         self.assertFalse(result["sent"])
@@ -165,7 +172,7 @@ class ClaudeDesktopTests(unittest.TestCase):
         record = self.stored(record["conversation_id"])
         record["status"] = "completed"
         self.d.save_json_file(self.d.CONVS_FILE, {record["conversation_id"]: record})
-        self.fill.return_value = "submitted"
+        self.fill.return_value = "draft"
         followed = self.adapter.send_followup(
             record["conversation_id"], record, "again", None, None
         )
@@ -173,8 +180,8 @@ class ClaudeDesktopTests(unittest.TestCase):
         self.fill.assert_called_once_with(
             "again [test return receipt]",
             f"conversation_id={record['conversation_id']} and receipt=",
-            True,
-            expected,
+            False,
+            "",
         )
 
     def test_unbound_followup_retains_draft_without_opening_another_chat(self):
@@ -192,12 +199,31 @@ class ClaudeDesktopTests(unittest.TestCase):
         self.assertEqual(handoff["desktop_draft"], "two [test return receipt]")
         self.launch.assert_not_called()
 
-    def test_reject_programmatic_effort(self):
-        with self.assertRaisesRegex(ValueError, "Claude Desktop"):
-            self.adapter.start_conversation(
-                {"key": "x"}, {"thinking_level": "max"}, "one", None, None, None, None
-            )
-        self.launch.assert_not_called()
+    def test_review_mode_applies_both_settings_without_sending(self):
+        result = self.start("one", model="fable", thinking_level="max")
+        self.assertTrue(result["desktop_settings_applied"])
+        self.assertEqual(result["desktop_selected_settings"], {"model":"fable","thinking_level":"max"})
+        self.assertEqual(result["desktop_previous_settings"], {"model":"sonnet","thinking_level":"medium"})
+        self.assertFalse(result["sent"])
+        self.submit.assert_not_called()
+        rec = self.stored(result["conversation_id"])
+        rec["status"] = "completed"
+        self.d.save_json_file(self.d.CONVS_FILE, {rec["conversation_id"]: rec})
+        self.fill.return_value = "draft"
+        turn = self.adapter.send_followup(rec["conversation_id"], dict(
+            rec, model="opus", thinking_level="high", _require_desktop_previous=True), "two", None, None)
+        self.select.assert_called_with("two [test return receipt]", "opus", "high", True)
+        self.assertTrue(turn["desktop_settings_applied"])
+        self.assertEqual(self.stored(rec["conversation_id"])["model"], "fable")
+        self.assertEqual(self.stored(rec["conversation_id"])["thinking_level"], "max")
+
+    def test_unavailable_effort_keeps_draft(self):
+        self.select.side_effect = lambda *args: {"ok": False, "error": "No such option"}
+        result = self.start("one", model="fable", thinking_level="mystery", desktop_auto_send=True)
+        self.assertTrue(result["prefilled"])
+        self.assertFalse(result["sent"])
+        self.assertFalse(result["desktop_settings_applied"])
+        self.submit.assert_not_called()
 
 
 if __name__ == "__main__":

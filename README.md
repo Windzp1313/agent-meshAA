@@ -27,7 +27,7 @@
 1. 打开项目的「编辑」。在已有协作者旁点「编辑」，修改后点「应用修改」，再保存项目。思考等级直接显示提供方的英文值，例如 `high`、`xhigh` 和 `max`。
 2. 通过「添加协作 AI」分别添加 **Codex Desktop** 或 **Claude Desktop**。两者会打开本机客户端。原有 Codex、桌面实例和 API 模型仍可单独使用。给桌面协作者取容易区分的名称，派单时告诉主控该名称。
 3. Codex Desktop 会在选择的工作区打开带标记的草稿。可在协作者设置里关闭自动发送。插件在能核实草稿、原生会话和最终回复时自动回传；无法核实时会保留草稿并提示。桌面端接续写入使用客户端，历史查询使用只读接口。
-4. Claude Desktop 默认由你在客户端选模型并发送。在协作者设置里可指定预期模型，例如 `claude-fable-5-2`。切换账户、开启模型或计费由客户端管理。通过 API 协作者提交过的消息不会导入桌面历史。绑定链接时请用自己的 `https://claude.ai/chat/<UUID>`，不要提供公开分享链接。
+4. 在 Codex Desktop 和 Claude Desktop 的协作者设置中可以选择模型与思考等级，也可以选「跟随客户端」。Claude 的「检测客户端模型」会读取已打开客户端的模型菜单。派单时插件在目标草稿上选择并核对设置；无法确认时保留草稿。例如可给 Claude Desktop 选择 `claude-fable-5-2`，保留手动发送，先在客户端检查。切换账户、开启模型或计费由客户端管理。通过 API 协作者提交过的消息不会导入桌面历史。绑定链接时请用自己的 `https://claude.ai/chat/<UUID>`，不要提供公开分享链接。
 5. 在「会话」详情或「协作信箱」可绑定或打开原聊天。如果自动回传不可用，可将客户端回复贴回信箱。「复制完整草稿」会保留用于关联这一轮的标记。桌面自动操作依赖 Windows 的可访问性控件、PowerShell 7 和已识别的应用。无法唯一确认时请在客户端操作。
 
 Claude Desktop 需要加载本地回复工具才能把回答交还给主控。将以下命令的两个路径替换为**当前外部 Claude Desktop 使用的配置文件**和**实际已安装插件目录**。注册仅添加 `agentmesh1-reply`，工具只接受对应未完成轮次的一次性回执。保留现有配置并在变更前备份，重开 Claude Desktop 后生效。
@@ -137,7 +137,7 @@ python scripts/install_local.py
 ## 模型与思考等级（1.1）
 
 - 在协作者的模型选择框或 API 模型设置里先选模型，再选思考等级。「编辑此模型的档位」可添加或替换选项；清空后点保存恢复自动发现。自定义配置按提供方与模型 ID 保存在 `~/.agent-mesh/model_efforts.json`。编辑档位不会修改账号权限。
-- Codex 从当前 Codex 配置指定的模型目录及 `models_cache.json` 读取每个模型支持的档位。Antigravity 从可用的 `agy models` 命令识别模型和变体；当 CLI 未安装或账号目录不匹配时，可手动填写形如 `high=gemini-4-neon-high, xhigh=gemini-4-neon-xhigh` 的映射。只有真实的模型 ID 会发给 Sidecar。兼容 API 支持自定义 `reasoning_effort` 值；若上游拒绝，不会丢掉这个参数后重试。Claude 桌面接力模式只向收件人展示请求的档位，不声称已经切换桌面模型。
+- Codex 从当前 Codex 配置指定的模型目录及 `models_cache.json` 读取每个模型支持的档位。Antigravity 从可用的 `agy models` 命令识别模型和变体；当 CLI 未安装或账号目录不匹配时，可手动填写形如 `high=gemini-4-neon-high, xhigh=gemini-4-neon-xhigh` 的映射。只有真实的模型 ID 会发给 Sidecar。兼容 API 支持自定义 `reasoning_effort` 值；若上游拒绝，不会丢掉这个参数后重试。原有的多实例接力模式仍由收件人处理。独立桌面协作者会核对原生选择器。主控可给 `mesh_create_conversation` 或 `mesh_send_message` 传 `model` 和 `thinking_level`；追问的 `scope=conversation` 会保存已核实的设置，`scope=turn` 只用于本轮，下一次插件派单恢复原设置。临时覆盖需要能确认原设置。
 - 对主控说「在原来的 Codex 会话里，这一轮用 ultra」或「从下一轮起，这条会话都用这个模型和 high 档」。主控可先调用 `mesh_list_efforts`，再使用 `mesh_send_message` 的 `model`、`thinking_level` 与 `scope`（`turn` 或 `conversation`）。未指定时保留会话默认值。API 会话始终使用原来的服务地址和密钥。改变模型不会迁移到另一个提供方，也不会重启正在生成的轮次。
 - 给已有 Antigravity 会话切换模型需要同步更新 Antigravity 托管的 `sidecar/bridge_sidecar.py` 并重启该 Sidecar。插件 ZIP 不含 Sidecar。若会话原本没有显式模型，先通过 `scope=conversation` 设置一个模型，以便临时切换后还原。
 - 通过 `python -m unittest discover -s tests -v` 运行隔离的离线测试，再用 `python scripts/package_plugin.py` 验证并打包。现有 Codex 会话若被其他进程占用，必须先释放才可续聊。

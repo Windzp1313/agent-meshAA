@@ -30,17 +30,20 @@ function Matches-Draft($edit) {
     return $v.Current.Value.Replace("`r`n","`n") -ceq $want
 }
 function Test-ClaudeModel($group) {
-    if (!$job.expected_model) { return $true }
-    $expected = [regex]::Escape([string]$job.expected_model)
+    if (!$job.expected_model -and !$job.expected_effort) { return $true }
+    $expected = if ($job.expected_model) { [regex]::Escape([string]$job.expected_model) } else { '[\w.:/@+-]+' }
+    $level = if ($job.expected_effort -eq 'xhigh') { ' (?:extra high|xhigh)' }
+             elseif ($job.expected_effort) { ' ' + [regex]::Escape([string]$job.expected_effort) }
+             else { '(?: (?:minimal|low|medium|high|extra high|xhigh|extra|max|ultra|auto|adaptive|off))?' }
     $models = @($group.FindAll('Descendants',$buttonCondition) | Where-Object {
-        !$_.Current.IsOffscreen -and $_.Current.IsEnabled -and
-        $_.Current.Name -match ("^Model: " + $expected + "(?:$| (?:Low|Medium|High|Extra High|Max|Ultra)$)")
+        !$_.Current.IsOffscreen -and $_.Current.IsEnabled -and $_.Current.Name -match ("^Model: " + $expected + $level + '$')
     })
     return $models.Count -eq 1
 }
 function Test-ClaudeComposer($edit) {
     if ($edit.Current.ClassName -cne 'tiptap ProseMirror' -or $edit.Current.Name -cne 'Write your prompt to Claude') { return $false }
     $group = $tree.GetParent($edit)
+    if ($group -and !$group.Current.ClassName.Contains('cds-composer-ring')) { $group=$tree.GetParent($group) }
     return $null -ne $group -and $group.Current.ClassName.Contains('cds-composer-ring')
 }
 function Test-UnifiedClaude($win,$edit,$group) {
@@ -95,6 +98,9 @@ function Test-ChatAnchor($edit) {
     }
     return $false
 }
+$cxPrevious = $null
+$cxApplied = $false
+if ($job.codex_settings -and $job.app -ceq 'codex') { . (Join-Path $PSScriptRoot 'windows_codex_picker.ps1') }
 $filled = $false
 while ([DateTime]::UtcNow -lt $deadline) {
     $found = @()
@@ -113,10 +119,10 @@ while ([DateTime]::UtcNow -lt $deadline) {
             $e = $eligible[0]
             $val = $null
             if ($e.TryGetCurrentPattern($valuePattern,[ref]$val) -and !$val.Current.IsReadOnly -and
-                ($val.Current.Value -ceq '' -or ($job.app -ceq 'codex' -and $val.Current.Value -cin @("`n","`r`n"))) -and (Test-ChatAnchor $e)) {
+                ($val.Current.Value -ceq '' -or ($val.Current.Value -cin @("`n","`r`n"))) -and (Test-ChatAnchor $e)) {
                 $filled = $true
                 $val.SetValue([string]$job.prompt)
-                if (!$job.submit -and (Matches-Draft $e)) { [Console]::WriteLine('draft'); exit 0 }
+                if (!$job.codex_settings -and !$job.submit -and (Matches-Draft $e)) { [Console]::WriteLine('draft'); exit 0 }
             }
         }
     }
@@ -137,13 +143,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
                 })
                 if ($buttons.Count -gt 1) { break }
                 if ($buttons.Count -eq 1) {
-                    if ($job.expected_model) {
-                        $expected = [regex]::Escape([string]$job.expected_model)
-                        $models = @($group.FindAll('Descendants',$buttonCondition) | Where-Object {
-                            !$_.Current.IsOffscreen -and $_.Current.Name -match ("^Model: " + $expected + "(?:$| (?:Low|Medium|High|Extra High|Max|Ultra)$)")
-                        })
-                        if ($models.Count -ne 1) { break }
-                    }
+                    if ($job.app -ceq 'claude' -and !(Test-ClaudeModel $group)) { break }
                     if ($buttons[0].Current.IsEnabled) {
                         $found += [PSCustomObject]@{ Editor=$edit; Button=$buttons[0]; Window=$win; Group=$group }
                     }
@@ -162,6 +162,33 @@ while ([DateTime]::UtcNow -lt $deadline) {
                 ($job.anchor -and !(Test-ClaudeAnchor $match.Editor)) -or
                 ($match.Button.Current.Name -ceq 'Start task' -and !(Test-UnifiedClaude $match.Window $match.Editor $match.Group)))) { exit 1 }
             if ($job.anchor -and !(Test-ChatAnchor $match.Editor)) { exit 1 }
+            if ($job.codex_settings) {
+                if ($job.app -cne 'codex') { exit 1 }
+                if (!$cxApplied) {
+                    $before=Get-CxSelection $match.Group
+                    $cxPrevious=@{model=$before.Model; thinking_level=$before.Level}
+                    try {
+                        Set-CxSelection $match $job.model $job.effort
+                    } catch {
+                        # Restore the original choices when the draft still belongs to us.
+                        try { Set-CxSelection $match $before.Model $before.Level } catch {}
+                        exit 1
+                    }
+                    $cxApplied=$true
+                    continue  # Re-find the editor and Send button after menus re-render.
+                }
+                Confirm-CxChat $match
+                $selection=Get-CxSelection $match.Group
+                if (($job.model -and $selection.Model -cne $job.model) -or
+                    ($job.effort -and $selection.Level -cne $job.effort)) { exit 1 }
+                $delivery='draft'
+                if ($job.submit -and !$job.probe_only) {
+                    $invoke.Invoke()
+                    $delivery='submitted'
+                }
+                [Console]::WriteLine((@{delivery=$delivery;previous=$cxPrevious;applied=$true} | ConvertTo-Json -Compress))
+                exit 0
+            }
             if ($job.probe_only -or ($job.anchor -and !$job.submit)) {
                 [Console]::WriteLine('draft')
                 exit 0
@@ -171,7 +198,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             exit 0
         }
     }
-    if ($job.anchor -and $filled -and $eligible.Count -eq 1 -and (Matches-Draft $eligible[0])) {
+    if (!$job.codex_settings -and $job.anchor -and $filled -and $eligible.Count -eq 1 -and (Matches-Draft $eligible[0])) {
         if (!$job.submit -or [DateTime]::UtcNow.AddMilliseconds(500) -gt $deadline) { [Console]::WriteLine('draft'); exit 0 }
     }
     Start-Sleep -Milliseconds 250

@@ -12,7 +12,7 @@ from pathlib import Path
 from .discovery import read_codex_config, resolve_codex_home
 from .storage import STATE_DIR, StateLock, load_json_file, save_json_file
 
-PROVIDERS = ("codex", "antigravity", "openai_compat", "claude_instance")
+PROVIDERS = ("codex", "antigravity", "openai_compat", "claude_instance", "codex_desktop", "claude_desktop")
 PROFILE_FILE = STATE_DIR / "model_efforts.json"
 LEVEL = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 MODEL_ID = re.compile(r"[\w./:+@-]{1,200}")
@@ -21,6 +21,8 @@ SUGGESTED = {
     "openai_compat": ["minimal", "low", "medium", "high", "xhigh", "max"],
     "claude_instance": ["low", "medium", "high", "max"],
     "antigravity": [],
+    "codex_desktop": [],
+    "claude_desktop": [],
 }
 
 
@@ -42,16 +44,21 @@ def _codex_entries():
     return entries
 
 
-def codex_catalog():
+def codex_catalog(*, desktop=False):
     return {
         model: {
             r["effort"]: r["effort"]
-            for r in row["supported_reasoning_levels"]
+            for r in (row.get("supported_reasoning_levels") or [])
             if isinstance(r, dict) and r.get("effort")
         }
         for model, row in _codex_entries().items()
-        if isinstance(row.get("supported_reasoning_levels"), list)
+        if (desktop and row.get("visibility") != "hide") or (not desktop and isinstance(row.get("supported_reasoning_levels"), list))
     }
+
+
+def codex_desktop_labels():
+    return {model: row.get("display_name") or model for model, row in _codex_entries().items()
+            if row.get("visibility") != "hide"}
 
 
 def codex_defaults(model, effort):
@@ -129,8 +136,11 @@ def catalog(provider, refresh=False):
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider")
     detected = {}
-    if provider == "codex":
-        detected = codex_catalog()
+    if provider in ("codex", "codex_desktop"):
+        detected = codex_catalog(desktop=provider == "codex_desktop")
+    elif provider == "claude_desktop":
+        from .providers.claude_settings import desktop_catalog
+        detected = desktop_catalog(refresh=refresh)
     elif provider == "antigravity":
         detected = ag_catalog(refresh)
     with StateLock():
@@ -164,6 +174,10 @@ def save_options(provider, model, levels):
 
 def resolve_effort(provider, model, level):
     """Return the provider's wire value. Empty means no explicit override."""
+    if provider in ("codex_desktop", "claude_desktop") and model and (
+        not isinstance(model, str) or len(model) > 200 or not model.isprintable()
+    ):
+        raise ValueError("Invalid desktop model name or ID")
     if not level:
         return ""
     if not isinstance(level, str) or not LEVEL.fullmatch(level):
@@ -172,6 +186,10 @@ def resolve_effort(provider, model, level):
     if provider == "codex" and not key:
         key = read_codex_config().get("model", "")
     options = catalog(provider).get(key)
+    if provider in ("codex_desktop", "claude_desktop") and not options:
+        # A picker can expose efforts only after switching models. The native
+        # composer must verify a requested level before sending a desktop turn.
+        return level
     if options is None:
         options = {v: v for v in SUGGESTED[provider]}
     if level not in options:

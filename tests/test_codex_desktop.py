@@ -120,6 +120,38 @@ class CodexDesktopTests(unittest.TestCase):
         )
         self.assertEqual(self.rec(cid)["step_count"], 3)
 
+    def test_settings_apply_before_submission_or_review(self):
+        settings = {"model": "gpt-request", "thinking_level": "high", "desktop_auto_send": False}
+        collab = self.adapter.clean_collaborator_input(settings, 0, str(self.root))
+        prior = {"model": "gpt-original", "thinking_level": "medium"}
+        with patch.object(self.d, "configure_codex_draft", return_value={
+            "delivery": "draft", "applied": True, "previous": prior
+        }) as picker:
+            result = self.adapter.start_conversation(
+                {"key": "demo", "display_name": "demo"}, collab, "probe", None, None, None, None
+            )
+        self.assertTrue(result["desktop_settings_applied"])
+        self.assertEqual(result["desktop_previous_settings"], prior)
+        self.assertEqual(picker.call_args.args[1:], ("", False, "gpt-request", "high"))
+        self.assertEqual(self.rec(result["conversation_id"])["thinking_level"], "high")
+        self.submit.assert_not_called()
+
+    def test_unverified_model_on_followup_never_sends_or_changes_conversation_defaults(self):
+        first = self.start(auto=True)
+        cid = first["conversation_id"]
+        marker = self.rec(cid)["desktop_turn_marker"]
+        self.assertTrue(self.d._sync_state(cid, marker, "completed", tid=THREAD, reply="ok"))
+        self.submit.reset_mock()
+        rec = dict(self.rec(cid), model="gpt-next", thinking_level="max")
+        with patch.object(self.d, "configure_codex_draft", return_value={}) as picker:
+            result = self.adapter.send_followup(cid, rec, "two", None, None)
+        self.assertEqual(result["desktop_delivery"], "manual")
+        self.assertFalse(result["desktop_settings_applied"])
+        self.assertEqual(picker.call_args.args[1:], (marker, True, "gpt-next", "max"))
+        self.assertFalse(self.rec(cid).get("model"))
+        self.submit.assert_not_called()
+        self.fill.assert_not_called()
+
     def test_match_exact_user_turn_and_final_answer(self):
         marker = "[mesh-z]"
         user = {

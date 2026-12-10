@@ -29,7 +29,9 @@ def receipt(cid, prompt):
     return re.search(r"receipt=([a-zA-Z0-9_-]+)",draft)[1]
 
 engine.save_project({"key":"fixture", "collaborators":[{"type":"claude_desktop","id":"fable","model":"claude-fable-5-2"}]})
-with patch("mesh_core.providers.claude_desktop._launch"), patch("mesh_core.providers.claude_desktop.fill_claude_followup", return_value="manual"):
+with (patch("mesh_core.providers.claude_desktop._launch"),
+      patch("mesh_core.providers.claude_desktop.apply_settings", return_value={"ok":False,"error":"fixture"}),
+      patch("mesh_core.providers.claude_desktop.fill_claude_followup", return_value="manual")):
     first = engine.create_conversation("first", project="fixture", target="fable")
     cid = first["conversation_id"]
     assert first["status"] == "waiting_relay" and not first["sent"]
