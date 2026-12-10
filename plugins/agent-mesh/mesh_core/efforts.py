@@ -186,6 +186,8 @@ def resolve_effort(provider, model, level):
     if provider == "codex" and not key:
         key = read_codex_config().get("model", "")
     options = catalog(provider).get(key)
+    if provider in ("codex_desktop", "claude_desktop") and level == "mid" and "mid" not in (options or {}):
+        level = "medium"
     if provider in ("codex_desktop", "claude_desktop") and not options:
         # A picker can expose efforts only after switching models. The native
         # composer must verify a requested level before sending a desktop turn.

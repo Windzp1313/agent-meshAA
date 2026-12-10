@@ -75,3 +75,12 @@ def restore_settings(conversation_id, receipt, selected, defaults):
 def read_visible_reply(conversation_id, receipt):
     """Read only a completed plain-text response to the identified visible user turn."""
     return _picker(action="read_reply", cid=conversation_id, receipt=receipt)
+
+
+def restore_completed_settings(conversation_id, digest, prompt, reply, selected, defaults):
+    return _picker(
+        action="restore", completed=True, cid=conversation_id,
+        receipt_digest=digest, dispatched_prompt=prompt, completed_reply=reply,
+        expected_model=selected.get("model") or "", expected_level=selected.get("thinking_level") or "",
+        model=defaults.get("model") or "", level=defaults.get("thinking_level") or "",
+    )

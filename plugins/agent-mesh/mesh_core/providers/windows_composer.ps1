@@ -193,7 +193,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
                     $invoke.Invoke()
                     $delivery='submitted'
                 }
-                [Console]::WriteLine((@{delivery=$delivery;previous=$cxPrevious;applied=$true} | ConvertTo-Json -Compress))
+                [Console]::WriteLine((@{delivery=$delivery;previous=$cxPrevious;selected=@{model=$selection.Model;thinking_level=$selection.Level};applied=$true} | ConvertTo-Json -Compress))
                 exit 0
             }
             if ($job.probe_only -or ($job.anchor -and !$job.submit)) {

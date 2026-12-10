@@ -34,6 +34,19 @@ export function desktopActions(conv, refresh) {
     await notify(result.instruction || result.note || (zh ? "请在客户端核对聊天和发送状态。" : "Check the chat and its delivery status in the desktop app."));
   }));
   actions.appendChild(open);
+  if (conv.status === "completed") {
+    const restore = el("button", {type: "button", className: "ghost sm"},
+      zh ? "恢复默认模型和思考等级" : "Restore default model and effort");
+    restore.addEventListener("click", () => withBusy(restore, async () => {
+      const result = await callTool("mesh_restore_desktop_defaults", {conversation_id: conv.conversation_id});
+      const restored = result.desktop_restore_status === "restored";
+      await notify(result.desktop_restore_note || (restored
+        ? (zh ? "已核实桌面设置已恢复。" : "Verified the restored desktop settings.")
+        : (zh ? "未能确认恢复，请核对原聊天。" : "Could not verify restoration. Check the original chat.")));
+      await refresh();
+    }));
+    actions.appendChild(restore);
+  }
   if (conv.provider === "claude_desktop" && conv.desktop_can_retry === true) {
     const restore = el("input", {type: "checkbox"});
     const label = el("label");

@@ -291,7 +291,7 @@ def _queue(
     with TURN_EVENT:
         TURN_EVENT.notify_all()
     try:
-        if new and rec.get("_restore_after_reply"):
+        if rec.get("_restore_after_reply"):
             request_project_restore(cid)
         handoff = open_desktop_chat(item, _dispatch=True)
     except Exception:

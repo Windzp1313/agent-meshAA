@@ -206,39 +206,95 @@ class _History:
         self.process.stdout.close()
 
 
-def _matching_result(turns, marker):
+def _marked_body(text, marker):
+    # The Windows editor serializes Shift+Enter as a Markdown hard line break.
+    line, separator, body = text.replace("\r\n", "\n").partition("\n")
+    if separator and line in {marker, marker + "\\"}:
+        return body
+    return None
+
+
+def _matching_result(turns, marker, expected_body=None):
+    matches = []
     for turn in turns:
-        items = turn.get("items") or []
-        if not any(
-            i.get("type") == "userMessage"
-            and any(
-                x.get("type") == "text" and x.get("text", "").startswith(marker + "\n")
-                for x in i.get("content", [])
-            )
-            for i in items
-        ):
-            continue
-        status = turn.get("status")
-        if status in {"failed", "interrupted"}:
-            return (
-                "error",
-                (turn.get("error") or {}).get("message") or f"Codex turn {status}.",
-            )
-        if status == "completed":
-            messages = [
-                i["text"]
-                for i in items
-                if i.get("type") == "agentMessage"
-                and i.get("text")
-                and i.get("phase") in (None, "final_answer")
-            ]
-            if messages:
-                return "completed", messages[-1]
-        return "running", ""
-    return "", ""
+        for item in turn.get("items") or []:
+            if item.get("type") != "userMessage":
+                continue
+            for chunk in item.get("content") or []:
+                if chunk.get("type") != "text":
+                    continue
+                body = _marked_body(chunk.get("text", ""), marker)
+                if body is None or (expected_body is not None and body not in {expected_body, expected_body + "\n"}):
+                    continue
+                matches.append(turn)
+    if len(matches) != 1:
+        return "", ""
+    turn = matches[0]
+    status = turn.get("status")
+    # A separate app-server process labels an active writer's unfinished rollout
+    # "interrupted" even while the desktop is still producing its answer.
+    if status == "failed" or (status == "interrupted" and turn.get("completedAt") is not None):
+        return "error", (turn.get("error") or {}).get("message") or f"Codex turn {status}."
+    if status == "completed":
+        messages = [
+            i["text"] for i in turn.get("items") or []
+            if i.get("type") == "agentMessage" and i.get("text")
+            and i.get("phase") in (None, "final_answer")
+        ]
+        if messages:
+            return "completed", messages[-1]
+    return "running", ""
 
 
-def _sync_state(cid, marker, status, *, tid="", reply="", note=""):
+def recover_interrupted_reply(cid, step, marker):
+    """Repair an older synthetic interruption only against its exact native user turn."""
+    cid = validate_conversation_id(cid)
+    if not marker.startswith("[mesh-") or not marker.endswith("]"):
+        raise ValueError("Invalid desktop turn marker.")
+    validate_conversation_id(marker[6:-1])
+    with StateLock():
+        rec = load_json_file(CONVS_FILE).get(cid, {})
+        turns = load_api_session(cid).get("turns") or []
+        if (rec.get("provider") != "codex_desktop" or not rec.get("codex_thread_id")
+                or rec.get("status") == "cancelled" or step < 0 or step + 1 >= len(turns)):
+            return False
+        user, assistant = turns[step:step + 2]
+        if (user.get("role") != "user" or user.get("desktop_turn_marker") not in (None, marker)
+                or assistant.get("role") != "assistant" or assistant.get("content") != "Codex turn interrupted."):
+            return False
+        if step + 2 == len(turns) and rec.get("desktop_turn_marker") != marker:
+            return False
+        tid = rec["codex_thread_id"]
+    with _History() as api:
+        native = api.call("thread/turns/list", {"threadId": tid, "limit": 100, "itemsView": "full"})["data"]
+    status, reply = _matching_result(native, marker, expected_body=user["content"].replace("\r\n", "\n"))
+    if status != "completed":
+        return False
+    with StateLock():
+        records = load_json_file(CONVS_FILE)
+        rec = records.get(cid, {})
+        session = load_api_session(cid)
+        current = session.get("turns") or []
+        if (rec.get("provider") != "codex_desktop" or rec.get("codex_thread_id") != tid
+                or rec.get("status") == "cancelled" or current[step:step + 2] != [user, assistant]):
+            return False
+        current[step]["desktop_turn_marker"] = marker
+        current[step + 1]["content"] = reply
+        if len(current) == step + 2 and rec.get("desktop_turn_marker") == marker:
+            rec.update(status="completed", fully_idle=True, updated_at=utc_now(),
+                       desktop_note="已在原 Codex 聊天中核实并取回本轮回复。")
+            rec.pop("error", None)
+            session.update(status="completed", error=None)
+        if not any(t.get("role") == "assistant" for t in current[step + 2:]):
+            rec["latest_reply_preview"] = reply[:300]
+        save_api_session(cid, session)
+        save_json_file(CONVS_FILE, records)
+    with TURN_EVENT:
+        TURN_EVENT.notify_all()
+    return True
+
+
+def _sync_state(cid, marker, status, *, tid="", reply="", note="", delivery=""):
     """Check the pending turn under the same lock as the transcript commit."""
     with StateLock():
         records = load_json_file(CONVS_FILE)
@@ -258,6 +314,8 @@ def _sync_state(cid, marker, status, *, tid="", reply="", note=""):
         if status:
             rec.update(status=status, fully_idle=status in {"completed", "error"})
             sess["status"] = status
+        if delivery:
+            rec["desktop_delivery"] = delivery
         if note:
             rec["desktop_note"] = note
         if reply:
@@ -277,6 +335,10 @@ def _sync_state(cid, marker, status, *, tid="", reply="", note=""):
             )
             if status == "error":
                 sess["error"] = rec["error"] = reply
+            elif status == "completed":
+                rec["desktop_note"] = "已在原 Codex 聊天中核实并取回本轮回复。"
+                rec.pop("error", None)
+                sess["error"] = None
         save_api_session(cid, sess)
         save_json_file(CONVS_FILE, records)
     with TURN_EVENT:
@@ -336,6 +398,9 @@ def _watch(rec):
                                 return
                             observed = True
                             if reply:
+                                if status == "completed":
+                                    from .codex_restore import finish_restore
+                                    finish_restore(cid)
                                 return
                     time.sleep(3)
             _sync_state(
@@ -407,6 +472,7 @@ class CodexDesktopAdapter(ProviderAdapter):
         now = utc_now()
         rec = {
             "provider": "codex_desktop",
+            "_restore_after_reply": bool(collab.get("_restore_after_reply")),
             "model": model or collab.get("model") or "",
             "thinking_level": collab.get("thinking_level") or "",
             "conversation_id": str(uuid.uuid4()),
@@ -454,6 +520,7 @@ class CodexDesktopAdapter(ProviderAdapter):
                 {
                     "role": "user",
                     "content": prompt,
+                    "desktop_turn_marker": marker,
                     "step_index": len(turns),
                     "created_at": utc_now(),
                 }
@@ -514,7 +581,11 @@ class CodexDesktopAdapter(ProviderAdapter):
             note = "Invoked Send in the verified desktop composer. Waiting for the matching native reply."
         elif delivery == "queued":
             note = "Queued for the original chat. Delivery is confirmed only when its turn appears in desktop history."
-        _sync_state(cid, marker, status, note=note)
+        if rec.get("_restore_after_reply") and receipt.get("applied") and delivery == "submitted":
+            from .codex_restore import remember_restore
+            selected = receipt.get("selected") or {"model": model, "thinking_level": effort}
+            remember_restore(cid, marker, selected, receipt["previous"])
+        _sync_state(cid, marker, status, note=note, delivery=delivery)
         _watch(current)
         return {
             "ok": True,

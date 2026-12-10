@@ -132,6 +132,24 @@ class ModelEfforts(unittest.TestCase):
             self.assertEqual(efforts.resolve_effort("codex_desktop", "local", "custom"), "custom")
             self.assertNotIn("local", efforts.catalog("codex"))
 
+    def test_one_turn_desktop_defaults_and_mid_alias(self):
+        for provider in ("claude_desktop", "codex_desktop"):
+            collab = {"id": "one", "type": provider, "model": "native", "thinking_level": "high"}
+            adapter = engine.get_provider(provider)
+            with (self.subTest(provider=provider),
+                  patch.object(engine, "resolve_project_and_collaborator", return_value=({"key": "test"}, collab)),
+                  patch.object(efforts, "catalog", return_value={"temporary": {"medium": "medium"}}),
+                  patch.object(adapter, "start_conversation", side_effect=lambda **kw: {"ok": True}) as start):
+                args = {"prompt": "test", "model": "temporary", "thinking_level": "mid"}
+                result = call("mesh_create_conversation", args)
+                self.assertTrue(result["restore_after_reply"])
+                self.assertEqual(start.call_args.kwargs["collab"]["thinking_level"], "medium")
+                self.assertTrue(start.call_args.kwargs["collab"]["_restore_after_reply"])
+                self.assertFalse(call("mesh_create_conversation", dict(args, restore_after_reply=False))["restore_after_reply"])
+                self.assertFalse(call("mesh_create_conversation", {"prompt": "default"})["restore_after_reply"])
+        with patch.object(efforts, "catalog", return_value={"native": {"mid": "mid"}}):
+            self.assertEqual(efforts.resolve_effort("codex_desktop", "native", "mid"), "mid")
+
     def test_desktop_followup_scopes_and_failed_selection(self):
         for provider in ("codex_desktop", "claude_desktop"):
             with self.subTest(provider=provider):

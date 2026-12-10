@@ -483,6 +483,44 @@ def delete_model(key: str) -> dict[str, Any]:
     return {"ok": True, "removed": removed is not None, "key": key}
 
 
+def _restore_requested(provider, value, temporary_override):
+    if value is not None and type(value) is not bool:
+        raise ValueError("restore_after_reply must be true or false")
+    if provider not in DESKTOP_PROVIDERS:
+        if value:
+            raise ValueError("restore_after_reply requires a desktop collaborator.")
+        return False
+    return temporary_override if value is None else value
+
+
+def _finish_desktop_restore(cid, provider):
+    if provider == "claude_desktop":
+        return finish_restore(cid)
+    if provider == "codex_desktop":
+        from .providers.codex_restore import finish_restore as finish_codex_restore
+        return finish_codex_restore(cid)
+    return {}
+
+
+def restore_desktop_defaults(conversation_id):
+    """Restore the verified original chat's settings without dispatching a turn."""
+    cid = validate_conversation_id(conversation_id)
+    with StateLock():
+        record = load_json_file(CONVS_FILE).get(cid, {})
+    provider = record.get("provider")
+    if provider == "claude_desktop":
+        from .providers.claude_restore import restore_completed_defaults
+    elif provider == "codex_desktop":
+        from .providers.codex_restore import finish_restore as finish_codex_restore
+        result = finish_codex_restore(cid, retry=True)
+        if not result:
+            raise ValueError("No verified settings snapshot is available for this completed turn.")
+        return result
+    else:
+        raise ValueError("Select a desktop chat.")
+    return restore_completed_defaults(cid)
+
+
 def create_conversation(
     prompt: str,
     title: str | None = None,
@@ -493,7 +531,7 @@ def create_conversation(
     model: str | None = None,
     profile: str | None = None,
     thinking_level: str | None = None,
-    restore_after_reply: bool = False,
+    restore_after_reply: bool | None = None,
 ) -> dict[str, Any]:
     proj, collab = resolve_project_and_collaborator(
         project_key=project,
@@ -505,10 +543,10 @@ def create_conversation(
     if adapter is None:
         raise RuntimeError(f"Unsupported collaborator provider: {collab['type']}")
     collab = dict(collab)
-    if restore_after_reply:
-        if collab['type'] != 'claude_desktop':
-            raise ValueError('Automatic restoration is supported for the external desktop chat collaborator only.')
-        collab['_restore_after_reply'] = True
+    should_restore = _restore_requested(collab["type"], restore_after_reply,
+                                        model is not None or thinking_level is not None)
+    if collab["type"] in DESKTOP_PROVIDERS:
+        collab["_restore_after_reply"] = should_restore
     if thinking_level is not None:
         collab["thinking_level"] = thinking_level
     if model is not None and collab["type"] in DESKTOP_PROVIDERS:
@@ -516,8 +554,10 @@ def create_conversation(
     selected = model or collab.get("model") or collab.get("model_id") or ""
     if collab["type"] in DESKTOP_PROVIDERS and profile:
         raise ValueError("Switch accounts in the desktop client before starting a chat.")
-    resolve_effort(collab["type"], selected, collab.get("thinking_level", ""))
-    return adapter.start_conversation(
+    effort = resolve_effort(collab["type"], selected, collab.get("thinking_level", ""))
+    if collab["type"] in DESKTOP_PROVIDERS:
+        collab["thinking_level"] = effort
+    result = adapter.start_conversation(
         proj=proj,
         collab=collab,
         prompt=prompt,
@@ -526,6 +566,9 @@ def create_conversation(
         model=model,
         profile=profile,
     )
+    if collab["type"] in DESKTOP_PROVIDERS:
+        result["restore_after_reply"] = should_restore
+    return result
 
 
 def send_message(
@@ -536,6 +579,7 @@ def send_message(
     model: str | None = None,
     thinking_level: str | None = None,
     scope: str = "turn",
+    restore_after_reply: bool | None = None,
 ) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     with StateLock():
@@ -554,14 +598,18 @@ def send_message(
     base_level = rec.get("thinking_level") or restore.get("thinking_level", "")
     selected = base_model if model is None else model.strip()
     level = base_level if thinking_level is None else thinking_level.strip()
-    resolve_effort(prov, selected, level)
+    resolved_level = resolve_effort(prov, selected, level)
+    if desktop:
+        level = resolved_level
     changing = model is not None or thinking_level is not None
     if prov == "antigravity" and changing and scope == "turn" and not previous_model:
         raise ValueError("Set a conversation model first so Antigravity can restore it after a one-turn override.")
     # Pass a copy so a one-turn override cannot alter the saved conversation defaults.
     effective = dict(rec, model=selected, thinking_level=level)
     effective["_override_model"] = changing or bool(rec.get("restore_model"))
+    should_restore = _restore_requested(prov, restore_after_reply, changing and scope == "turn")
     if desktop:
+        effective["_restore_after_reply"] = should_restore
         effective["_require_desktop_previous"] = bool(scope == "turn" and changing and (
             (model is not None and model != base_model and (not base_model or not base_level))
             or (thinking_level is not None and thinking_level != base_level and not base_level)
@@ -611,6 +659,8 @@ def send_message(
                 current["restore_model"] = changing and scope == "turn"
             convs[cid] = current
             save_json_file(CONVS_FILE, convs)
+    if desktop:
+        result["restore_after_reply"] = should_restore
     result.update(requested_model=effective["model"], requested_thinking_level=effective["thinking_level"], scope=scope)
     return result
 
@@ -691,7 +741,9 @@ def wait_reply(
                     else:
                         continue
             next_visible_check = time.monotonic() + 3
-        if eff in ("waiting_approval", "waiting_relay") and not awaiting_callback:
+        awaiting_codex = (eff == "waiting_relay" and record.get("provider") == "codex_desktop"
+                          and record.get("desktop_delivery") in {"submitted", "queued"})
+        if eff in ("waiting_approval", "waiting_relay") and not (awaiting_callback or awaiting_codex):
             return {
                 "ok": True,
                 "conversation_id": cid,
@@ -718,12 +770,18 @@ def wait_reply(
         if eff in ("completed", "error") and (
             after_step < 0 or has_new_reply or tr.get("last_step_index", -1) > after_step
         ):
+            restored = _finish_desktop_restore(cid, record.get("provider")) if eff == "completed" else {}
+            remaining = deadline - time.monotonic()
+            if restored.get("desktop_restore_status") == "restoring" and remaining > 0:
+                with TURN_EVENT:
+                    TURN_EVENT.wait(timeout=min(0.25, remaining))
+                continue
             return {
                 "ok": True,
                 "conversation_id": cid,
                 "done": True,
                 "status": eff,
-                **(finish_restore(cid) if record.get("provider") == "claude_desktop" and eff == "completed" else {}),
+                **restored,
                 "last_step_index": tr.get("last_step_index"),
                 "latest_reply": tr.get("latest_reply"),
                 "recent_tools": [

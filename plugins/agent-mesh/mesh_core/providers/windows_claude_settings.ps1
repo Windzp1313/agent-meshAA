@@ -19,6 +19,32 @@ function Children($node, $type) {
     $cond = [System.Windows.Automation.PropertyCondition]::new($u::ControlTypeProperty,$type)
     $node.FindAll('Children',$cond) | Where-Object { !$_.Current.IsOffscreen }
 }
+function Test-CompletedFooter([string]$text) {
+    $prefix = '[Agent Mesh] Answer normally in this chat. If the local return_desktop_reply tool is available, also return your final answer with conversation_id=' + $job.cid + ' and receipt='
+    if ($text -cnotmatch ('^' + [regex]::Escape($prefix) + '([A-Za-z0-9_-]{32})\. Do not include the receipt in the answer\.\z')) { return $false }
+    if (!$job.receipt_digest) { return $true }
+    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($Matches[1]))
+    return [Convert]::ToHexString($hash).ToLowerInvariant() -ceq $job.receipt_digest
+}
+function Test-CompletedUserTurn($turn,$body,$index,$total) {
+    if (!$body.Count -or $index + 1 -ne $total -or !(Test-CompletedFooter $body[-1].Current.Name)) { return $false }
+    if ($job.receipt_digest) { return $true }
+    # Old releases discarded the receipt. Limit migration to a fully matched first
+    # exchange in the visible native chat, including the final reply after tool use.
+    if ($index -ne 1 -or $total -ne 2 -or $body.Count -lt 2) { return $false }
+    $parts = @($body[0..($body.Count-2)] | ForEach-Object { $_.Current.Name })
+    if (![string]::Equals(($parts -join "`n"),$job.dispatched_prompt,[StringComparison]::Ordinal)) { return $false }
+    $assistant = $tree.GetNextSibling($turn)
+    if (!$assistant -or $assistant.Current.IsOffscreen -or $assistant.Current.ControlType -ne $ct::Group -or
+        $assistant.Current.Name -cne "Message 2 of 2") { return $false }
+    $texts = @(Children $assistant $ct::Text)
+    $labels = @($texts | Where-Object { $_.Current.ClassName -cmatch '(?:^| )sr-only(?: |$)' -and $_.Current.Name.StartsWith('Claude responded: ',[StringComparison]::Ordinal) })
+    $visible = @($texts | Where-Object { $_.Current.ClassName -cnotmatch '(?:^| )sr-only(?: |$)' })
+    $bars = @(Children $assistant $ct::ToolBar | Where-Object { $_.Current.Name -ceq 'Message actions' })
+    if (!$visible.Count -or $labels.Count -ne 1 -or $bars.Count -ne 1) { return $false }
+    $buttons = @(Elements $bars[0] $ct::Button | ForEach-Object { $_.Current.Name })
+    return 'Retry' -cin $buttons -and 'Copy' -cin $buttons -and [string]::Equals($visible[-1].Current.Name,$job.completed_reply,[StringComparison]::Ordinal)
+}
 function Get-SentClaudeTurn($edit) {
     $pane = $tree.GetParent($edit)
     while ($pane -and $pane.Current.ClassName -cnotmatch '(?:^| )dframe-pane-primary(?: |$)') {
@@ -34,8 +60,11 @@ function Get-SentClaudeTurn($edit) {
             $index = [int]$Matches[1]; $total = [int]$Matches[2]
             $texts = @(Children $turn $ct::Text)
             $role = @($texts | Where-Object { $_.Current.ClassName -cmatch '(?:^| )sr-only(?: |$)' -and $_.Current.Name.StartsWith('You said: ',[StringComparison]::Ordinal) })
-            $marked = @($texts | Where-Object { $_.Current.ClassName -cnotmatch '(?:^| )sr-only(?: |$)' -and $_.Current.Name.Contains($script:restoreMarker,[StringComparison]::Ordinal) })
-            if ($role.Count -eq 1 -and $marked.Count -eq 1) {
+            $body = @($texts | Where-Object { $_.Current.ClassName -cnotmatch '(?:^| )sr-only(?: |$)' })
+            $marked = if ($job.completed) { Test-CompletedUserTurn $turn $body $index $total } else {
+                @($body | Where-Object { $_.Current.Name.Contains($script:restoreMarker,[StringComparison]::Ordinal) }).Count -eq 1
+            }
+            if ($role.Count -eq 1 -and $marked) {
                 [PSCustomObject]@{user=$turn; list=$lists[0]; pane=$pane; index=$index; total=$total}
             }
         }
@@ -245,7 +274,9 @@ try {
     if ($job.action -eq 'apply' -and !$job.prompt) { throw 'Expected a nonempty Claude Desktop draft.' }
     if ($job.action -in @('restore','read_reply')) {
         if ($job.cid -notmatch '^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$' -or
-            $job.receipt -cnotmatch '^[A-Za-z0-9_-]{32}$' -or
+            (!$job.completed -and $job.receipt -cnotmatch '^[A-Za-z0-9_-]{32}$') -or
+            ($job.completed -and ($job.action -ne 'restore' -or !$job.dispatched_prompt -or !$job.completed_reply -or
+              ($job.receipt_digest -and $job.receipt_digest -cnotmatch '^[a-f0-9]{64}$'))) -or
             ($job.action -eq 'restore' -and (!$job.expected_model -or !$job.model))) {
             throw '缺少能够核实这次模型恢复的完整记录。'
         }
@@ -266,6 +297,8 @@ try {
         }
         $script:allowRepair = $false
         $original=Read-Picker
+        if ($job.completed -and $original.model -ceq $job.model -and
+            (!$job.level -or $original.thinking_level -ceq $job.level)) { $script:restoreExpected = $original }
         Assert-RestoreSelection $original
         $reply.previous=$original
         if ($job.action -eq 'catalog') {

@@ -33,6 +33,7 @@ async function main() {
       ];
       window.desktopScans = [];
       window.retryCalls = [];
+      window.restoreCalls = [];
       const projects = {test: {display_name:"Test", workspace_path:"/work", collaborators,
         controller:{account_id:"controller-offline", account_number:1, label:"Controller"}}};
       window.addEventListener("message", ({source, data:m}) => {
@@ -45,6 +46,10 @@ async function main() {
             r = {pending: [{conversation_id:"draft-1", provider:"claude_desktop", title:"Pending",
               desktop_can_retry: window.retryCalls.length === 0, last_step_index:2},
               {conversation_id:"draft-2", provider:"claude_desktop", title:"Already submitted", desktop_can_retry:false}]};
+          }
+          if (name === "mesh_restore_desktop_defaults") {
+            window.restoreCalls.push(a);
+            r = {desktop_restore_status:"restored"};
           }
           if (name === "mesh_retry_desktop_draft") {
             window.retryCalls.push(a);
@@ -163,6 +168,15 @@ async function main() {
     await retry.waitFor({state:"detached"});
     assert.deepEqual(await host.evaluate(() => window.retryCalls),
       [{conversation_id:"draft-1", restore_after_reply:true, expected_step:2}]);
+    await page.evaluate(async () => {
+      const {desktopActions} = await import("./js/desktop-chat.js");
+      const panel = desktopActions({provider:"claude_desktop", status:"completed", conversation_id:"finished"}, async () => {});
+      document.body.append(panel);
+      panel.querySelectorAll("button")[1].click();
+    });
+    await host.waitForFunction(() => window.restoreCalls.length === 1);
+    assert.deepEqual(await host.evaluate(() => window.restoreCalls), [{conversation_id:"finished"}]);
+    assert.equal(await host.evaluate(() => window.retryCalls.length), 1);
     assert.deepEqual(errors, []);
     console.log("Browser passed: literal efforts, edit/cancel, desktop model/effort detection, manual entry and no automatic desktop scan.");
   } finally {

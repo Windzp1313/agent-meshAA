@@ -192,6 +192,60 @@ class CodexDesktopTests(unittest.TestCase):
         turns[0].update(status="inProgress")
         self.assertEqual(self.d._matching_result(turns, marker), ("running", ""))
 
+    def test_interrupted_projection_needs_a_completion_time(self):
+        marker = "[mesh-example]"
+        user = {"type": "userMessage", "content": [{"type": "text", "text": marker + "\nrequest"}]}
+        turn = {"items": [user], "status": "interrupted", "completedAt": None}
+        self.assertEqual(self.d._matching_result([turn], marker), ("running", ""))
+        turn["completedAt"] = 1700000000
+        self.assertEqual(self.d._matching_result([turn], marker), ("error", "Codex turn interrupted."))
+        turn.update(status="completed", items=[user, {"type": "agentMessage", "phase": "final_answer", "text": "GG"}])
+        self.assertEqual(self.d._matching_result([turn], marker), ("completed", "GG"))
+
+    def test_native_hard_break_still_requires_a_unique_exact_user_marker(self):
+        marker = "[mesh-example]"
+        chunk = {"type": "text", "text": marker + "\\\r\n只回复GG\n"}
+        user = {"type": "userMessage", "content": [chunk]}
+        answer = {"type": "agentMessage", "phase": "final_answer", "text": "GG"}
+        turn = {"items": [user, answer], "status": "completed"}
+        self.assertEqual(self.d._matching_result([turn], marker, "只回复GG"), ("completed", "GG"))
+        self.assertEqual(self.d._matching_result([turn], marker, "different user text"), ("", ""))
+        self.assertEqual(self.d._matching_result([turn, turn], marker), ("", ""))
+        for first_line in ["quoted " + marker, marker + "extra", marker + " ", marker + "\\\\"]:
+            chunk["text"] = first_line + "\n只回复GG"
+            self.assertEqual(self.d._matching_result([turn], marker), ("", ""))
+
+    def test_repair_legacy_placeholder_without_replaying_or_changing_followup(self):
+        first = self.start()
+        cid = first["conversation_id"]
+        marker = self.rec(cid)["desktop_turn_marker"]
+        self.d._sync_state(cid, marker, "error", tid=THREAD, reply="Codex turn interrupted.")
+        self.adapter.send_followup(cid, self.rec(cid), "other request", None, None)
+        session = self.d.load_api_session(cid)
+        user = session["turns"][0]
+        user.pop("desktop_turn_marker")  # Original plugin versions did not store it per turn.
+        self.d.save_api_session(cid, session)
+        current = self.rec(cid)
+        history = {
+            "items": [{"type": "userMessage", "content": [
+                {"type": "text", "text": marker + "\n" + user["content"] + "\n"}
+            ]}, {"type": "agentMessage", "text": "GG", "phase": "final_answer"}],
+            "status": "completed",
+        }
+        self.submit.reset_mock()
+        with patch.object(self.d, "_History") as factory:
+            api = factory.return_value.__enter__.return_value
+            api.call.return_value = {"data": [history]}
+            self.assertTrue(self.d.recover_interrupted_reply(cid, 0, marker))
+            self.assertFalse(self.d.recover_interrupted_reply(cid, 0, marker))
+            api.call.assert_called_once_with("thread/turns/list", {"threadId": THREAD, "limit": 100, "itemsView": "full"})
+        corrected = self.d.load_api_session(cid)["turns"]
+        self.assertEqual(corrected[1]["content"], "GG")
+        self.assertEqual(corrected[2], session["turns"][2])
+        self.assertEqual(self.rec(cid)["desktop_turn_marker"], current["desktop_turn_marker"])
+        self.assertEqual(self.rec(cid)["status"], current["status"])
+        self.submit.assert_not_called()
+
     def test_no_auto_when_ui_refuses_or_launch_fails(self):
         self.submit.return_value = False
         self.assertEqual(self.start()["desktop_delivery"], "draft")

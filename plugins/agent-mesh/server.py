@@ -193,7 +193,7 @@ TOOLS: list[dict[str, Any]] = [
                 "target": {"type": "string", "description": "Optional collaborator selector when a project has multiple collaborators (e.g. 'codex', model name/key, 'antigravity', or '#2')."},
                 "project_id": {"type": "string", "description": "Optional explicit Antigravity project UUID override."},
                 "thinking_level": {"type": "string", "description": "Initial effort. See mesh_list_efforts."},
-                "restore_after_reply": {"type": "boolean", "description": "For the external desktop chat collaborator, restore its project model and effort in the same chat after the reply. Set when the user asks to restore defaults."},
+                "restore_after_reply": {"type": "boolean", "description": "For desktop collaborators, restore defaults after the reply. Defaults to true when this call overrides model or effort. Pass false only to keep the override."},
                 "model": {"type": "string", "description": "Optional model override."},
                 "profile": {"type": "string", "description": "Optional profile name."},
             },
@@ -213,11 +213,19 @@ TOOLS: list[dict[str, Any]] = [
                 "message_file": {"type": "string", "description": "Relative path inside the active workspace folder to a UTF-8 file containing a longer message (max 512 KiB)."},
                 "model": {"type": "string", "description": "Optional model on the same provider. Desktop targets verify selections in the native composer."},
                 "thinking_level": {"type": "string", "description": "Override reasoning effort for the next turn."},
+                "restore_after_reply": {"type": "boolean", "description": "For desktop collaborators, defaults to true for a one-turn override. Pass false only if requested."},
                 "scope": {"type": "string", "enum": ["turn", "conversation"], "description": "Default turn. Use conversation only when asked to change later turns too."},
                 "title": {"type": "string", "description": "Optional short message title."},
             },
             "additionalProperties": False,
         },
+        "_meta": {"ui": {"visibility": ["model", "app"]}},
+    },
+    {
+        "name": "mesh_restore_desktop_defaults",
+        "description": "Restore model and effort in a verified completed desktop chat. This action never sends a message. Use it if a requested restore was missed.",
+        "inputSchema": {"type": "object", "required": ["conversation_id"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"}}},
         "_meta": {"ui": {"visibility": ["model", "app"]}},
     },
     {
@@ -408,7 +416,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             model=args.get("model"),
             profile=args.get("profile"),
             thinking_level=args.get("thinking_level"),
-            restore_after_reply=args.get("restore_after_reply") is True,
+            restore_after_reply=args.get("restore_after_reply"),
         )
 
     if name == "mesh_send_message":
@@ -418,9 +426,13 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             conversation_id=conv_id,
             message=message,
             model=args.get("model"), thinking_level=args.get("thinking_level"), scope=args.get("scope", "turn"),
+            restore_after_reply=args.get("restore_after_reply"),
             title=args.get("title"),
             project_dir=ACTIVE_PROJECT_DIR or None,
         )
+
+    if name == "mesh_restore_desktop_defaults":
+        return engine.restore_desktop_defaults(args["conversation_id"])
 
     if name == "mesh_wait_reply":
         return engine.wait_reply(
