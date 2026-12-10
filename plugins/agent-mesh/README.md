@@ -5,10 +5,18 @@ Multi-AI background orchestration hub (`kind: "host"`).
 ## What It Does
 
 - **Custom OpenAI-Compatible APIs**: Configure reusable reasoning/chat models (DeepSeek, OpenAI, Ollama, OpenRouter, etc.) with editable, per-model reasoning efforts and per-turn or conversation-wide overrides. Only `https://` endpoints (and local loopback `http://127.0.0.1` / `localhost` / `[::1]`) are accepted. API keys are isolated in `~/.agent-mesh/secrets.json` (created with `0600` permissions on POSIX and restricted to the current user via ACL on Windows) and never returned in tool responses.
-- **Local Codex Desktop / CLI**: Auto-discovers installed Codex CLI, projects, and models across Windows, macOS, and Linux; dispatches headless multi-turn tasks via official `codex app-server --stdio` (with `codex exec` fallback). Defaults to safe `read-only` sandbox mode; switch to `workspace-write` explicitly when edits are desired.
+- **Local Codex CLI**: Auto-discovers installed Codex CLI, projects, and models across Windows, macOS, and Linux; dispatches headless multi-turn tasks via official `codex app-server --stdio` (with `codex exec` fallback). Defaults to safe `read-only` sandbox mode; switch to `workspace-write` explicitly when edits are desired.
 - **Multi-Instance Desktop Collaboration**: Supports multi-profile collaboration with an in-panel **Relay Inbox** (`mesh_check_inbox` / `mesh_reply_inbox`) and optional direct CLI execution via `AGENT_MESH_CLAUDE_BIN` + `AGENT_MESH_CLAUDE_CONFIG_ROOT`.
 - **Optional Antigravity Integration**: Auto-detects an optional localhost Antigravity Sidecar bridge (`127.0.0.1:18765`) when present; stays fully online without Antigravity.
 - **Paginated History, Safe Markdown & Task Cancellation**: Filter conversations by project, date (`YYYY-MM-DD`), collaborator, or search query (10 per page), read formatted replies and reasoning traces, and cancel running tasks anytime (`mesh_cancel_conversation`).
+
+## Desktop chats
+
+Use **Edit** beside a saved collaborator, apply its changes, then save the project. API collaborators can inherit a model’s effort or set their own. The panel preserves literal effort labels, including `xhigh` and `max`.
+
+Add **Codex Desktop** or **Claude Desktop** to dispatch to the actual app. These modes open a window. Windows can optionally submit through the verified composer. Choose the model in the client. Claude's optional expected model protects automatic submission. A manual handoff keeps the complete draft available in the panel. Under **Sessions** or **Relay Inbox**, bind the private chat link to reopen it later. API chats and CLI chats keep their original providers.
+
+Codex Desktop can match the native turn and retrieve its final reply using a read-only history client. Claude Desktop can return a reply using the separate, local `desktop_reply_server.py` registered in its active profile. It exposes only `return_desktop_reply` and requires the one-use receipt for the pending turn. Manual replies remain available if the desktop app cannot submit or return the answer.
 
 ## Runtime & Dependencies
 

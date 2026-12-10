@@ -298,7 +298,8 @@ class OpenAICompatAdapter(ProviderAdapter):
             "label": str((mcfg or {}).get("name") or raw.get("label") or mref or raw.get("default_model") or "API"),
             "model_id": str((mcfg or {}).get("model_id") or raw.get("model_id") or raw.get("default_model") or ""),
             "api_base": str((mcfg or {}).get("api_base") or raw.get("api_base") or ""),
-            "thinking_level": str((mcfg or {}).get("thinking_level") or raw.get("thinking_level") or ""),
+            "effort_override": str(raw.get("effort_override") or ""),
+            "thinking_level": str(raw.get("effort_override") or (mcfg or {}).get("thinking_level") or raw.get("thinking_level") or ""),
         }
 
     def clean_collaborator_input(
@@ -315,6 +316,7 @@ class OpenAICompatAdapter(ProviderAdapter):
             "type": "openai_compat",
             "model_ref": mref,
             "label": str(raw.get("label") or mref),
+            "effort_override": str(raw.get("effort_override") or "").strip(),
         }
 
     def start_conversation(

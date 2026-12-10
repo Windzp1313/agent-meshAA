@@ -182,7 +182,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mesh_create_conversation",
-        "description": "Start a new background task conversation with a collaborator attached to a project without touching the mouse or window focus. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
+        "description": "Start a conversation with a project collaborator. Desktop targets can open an app and may require confirmation. Check delivery status before reporting success. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -277,6 +277,35 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "_meta": {"ui": {"visibility": ["model", "app"]}},
+    },
+    {
+        "name": "mesh_bind_desktop_chat",
+        "description": "Bind a local session to the real desktop chat link copied by the user.",
+        "inputSchema": {"type": "object", "required": ["conversation_id", "url"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"}, "url": {"type": "string"}}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "mesh_open_desktop_chat",
+        "description": "Reopen a desktop chat or its pending draft without resending the message.",
+        "inputSchema": {"type": "object", "required": ["conversation_id"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"}}},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "mesh_panel_inbox",
+        "description": "List pending replies for the local collaboration panel.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "mesh_panel_reply",
+        "description": "Return a reply from the panel for the exact pending turn.",
+        "inputSchema": {"type": "object", "required": ["conversation_id", "reply", "expected_step"],
+                        "additionalProperties": False, "properties": {
+                            "conversation_id": {"type": "string"}, "reply": {"type": "string"},
+                            "expected_step": {"type": "integer", "minimum": 0}}},
+        "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
         "name": "mesh_check_inbox",
@@ -409,6 +438,15 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             page_size=int(args.get("page_size", 10)),
         )
 
+    if name == "mesh_bind_desktop_chat":
+        return engine.desktop_chat_action(args["conversation_id"], str(args["url"]))
+    if name == "mesh_open_desktop_chat":
+        return engine.desktop_chat_action(args["conversation_id"])
+    if name == "mesh_panel_inbox":
+        return engine.check_inbox(include_desktop=True)
+    if name == "mesh_panel_reply":
+        return engine.reply_inbox(args["conversation_id"], args["reply"], "panel",
+                                  panel=True, expected_step=int(args["expected_step"]))
     if name == "mesh_check_inbox":
         return engine.check_inbox(account=args.get("account"))
 

@@ -23,6 +23,7 @@ import server
 from mesh_core import efforts
 from mesh_core import orchestrator as engine
 from mesh_core.providers import antigravity, codex
+from mesh_core.providers.openai_compat import OpenAICompatAdapter
 from mesh_core.storage import CONVS_FILE, ensure_dirs, load_json_file, save_json_file
 
 call = server.handle_tool_call
@@ -115,6 +116,18 @@ class ModelEfforts(unittest.TestCase):
             self.assertEqual(worker.call_args.kwargs["args"][3:6], (upstream, "test-model", "ultra"))
             with self.assertRaisesRegex(ValueError, "unsupported effort"):
                 run(thinking_level="unknown")
+
+    def test_project_api_effort_inherits_or_overrides_model(self):
+        adapter = OpenAICompatAdapter()
+        model = {"f": {"model_id": "model-f", "thinking_level": "high"}}
+        entry = {"id": "pinned", "type": "openai_compat", "model_ref": "f"}
+        for override, expected in [("", "high"), ("max", "max"), ("", "high")]:
+            entry["effort_override"] = override
+            saved = adapter.clean_collaborator_input(entry, 0, "")
+            entry = adapter.normalize_collaborator(saved, "", model, [])
+            self.assertEqual(entry["thinking_level"], expected)
+            self.assertEqual(entry["id"], "pinned")
+            self.assertEqual(model["f"]["thinking_level"], "high")
 
     def test_openai_compatible_wire_payload(self):
         http = ThreadingHTTPServer(("127.0.0.1", 0), RecordingAPI)

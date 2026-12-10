@@ -1,0 +1,179 @@
+# Operate on a unique, already-prefilled UI Automation composer. No global input.
+$ErrorActionPreference = 'Stop'
+$job = [Console]::In.ReadToEnd() | ConvertFrom-Json
+if ($job.app -notin @('codex','claude') -or [string]::IsNullOrEmpty($job.prompt)) { exit 1 }
+Add-Type -AssemblyName UIAutomationClient
+$any = [System.Windows.Automation.Condition]::TrueCondition
+$tree = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
+$editType = [System.Windows.Automation.ControlType]::Edit
+$buttonType = [System.Windows.Automation.ControlType]::Button
+$editCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,$editType)
+$buttonCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,$buttonType)
+$want = ([string]$job.prompt).Replace("`r`n","`n")
+$deadline = [DateTime]::UtcNow.AddSeconds([Math]::Clamp([int]$job.seconds,1,20))
+function Is-AppWindow($win) {
+    $proc = Get-Process -Id $win.Current.ProcessId -ErrorAction SilentlyContinue
+    if (!$proc -or !$proc.Path -or $win.Current.IsOffscreen) { return $false }
+    $file = $proc.Path
+    if ($job.app -eq 'codex') {
+        return $file -like "$env:ProgramFiles\WindowsApps\OpenAI.Codex_*__2p2nqsd0c76g0\app\ChatGPT.exe" -or
+               $file -like "$env:ProgramFiles\WindowsApps\OpenAI.Codex_*__2p2nqsd0c76g0\app\Codex.exe"
+    }
+    return $file -like "$env:ProgramFiles\WindowsApps\Claude_*__pzs8sxrjxfjjc\app\Claude.exe"
+}
+function Matches-Draft($edit) {
+    $v = $null
+    if ($edit.Current.IsOffscreen -or !$edit.Current.IsEnabled -or
+        !$edit.TryGetCurrentPattern($valuePattern,[ref]$v) -or $v.Current.IsReadOnly) { return $false }
+    return $v.Current.Value.Replace("`r`n","`n") -ceq $want
+}
+function Test-ClaudeModel($group) {
+    if (!$job.expected_model) { return $true }
+    $expected = [regex]::Escape([string]$job.expected_model)
+    $models = @($group.FindAll('Descendants',$buttonCondition) | Where-Object {
+        !$_.Current.IsOffscreen -and $_.Current.IsEnabled -and
+        $_.Current.Name -match ("^Model: " + $expected + "(?:$| (?:Low|Medium|High|Extra High|Max|Ultra)$)")
+    })
+    return $models.Count -eq 1
+}
+function Test-ClaudeComposer($edit) {
+    if ($edit.Current.ClassName -cne 'tiptap ProseMirror' -or $edit.Current.Name -cne 'Write your prompt to Claude') { return $false }
+    $group = $tree.GetParent($edit)
+    return $null -ne $group -and $group.Current.ClassName.Contains('cds-composer-ring')
+}
+function Test-UnifiedClaude($win,$edit,$group) {
+    if (!$job.expected_model -or !(Test-ClaudeComposer $edit) -or !$group.Current.ClassName.Contains('cds-composer-ring')) { return $false }
+    $radio = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::RadioButton)
+    $tabs = @($win.FindAll('Descendants',$radio) | Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -cin @('Claude','Code','Cowork','Chat') })
+    $claude = @($tabs | Where-Object { $_.Current.Name -ceq 'Claude' })
+    $code = @($tabs | Where-Object { $_.Current.Name -ceq 'Code' })
+    if ($tabs.Count -ne 2 -or $claude.Count -ne 1 -or $code.Count -ne 1) { return $false }
+    $sel = [System.Windows.Automation.SelectionItemPattern]::Pattern
+    return $claude[0].GetCurrentPattern($sel).Current.IsSelected -and !$code[0].GetCurrentPattern($sel).Current.IsSelected
+}
+function Test-ClaudeAnchor($edit) {
+    if (!(Test-ClaudeComposer $edit)) { return $false }
+    $scope = $tree.GetParent($edit)
+    for ($depth = 0; $depth -lt 8 -and $null -ne $scope; $depth++) {
+        if ($scope.Current.ClassName -cmatch '(?:^| )dframe-pane-primary(?: |$)') { break }
+        $scope = $tree.GetParent($scope)
+    }
+    if (!$scope -or $scope.Current.ClassName -cnotmatch '(?:^| )dframe-pane-primary(?: |$)') { return $false }
+    $textCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Text)
+    foreach ($node in $scope.FindAll('Descendants',$textCondition)) {
+        if ($node.Current.IsOffscreen -or !$node.Current.Name.Contains([string]$job.anchor)) { continue }
+        $parent = $tree.GetParent($node)
+        while ($parent) {
+            if ($parent.Current.ClassName.Contains('cds-composer-ring')) { break }
+            if ([System.Windows.Automation.Automation]::Compare($parent,$scope)) { return $true }
+            $parent = $tree.GetParent($parent)
+        }
+    }
+    return $false
+}
+function Test-ChatAnchor($edit) {
+    if ($job.app -ceq 'claude') { return Test-ClaudeAnchor $edit }
+    if ($edit.Current.ClassName -cne 'ProseMirror' -or $edit.Current.IsOffscreen) { return $false }
+    $scope = $edit
+    for ($depth = 0; $depth -lt 7 -and $scope; $depth++) {
+        if ($scope.Current.ClassName -match '(?:^| )thread-scroll-container(?: |$)') { break }
+        $scope = $tree.GetParent($scope)
+    }
+    if (!$scope -or $scope.Current.ClassName -notmatch '(?:^| )thread-scroll-container(?: |$)') { return $false }
+    $textCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Text)
+    foreach ($node in $scope.FindAll('Descendants',$textCondition)) {
+        if (!$node.Current.Name.Contains([string]$job.anchor)) { continue }
+        # Only a message in the transcript can establish the prior turn.
+        $parent = $node
+        while ($parent) {
+            if ($parent.Current.ControlType -eq $editType) { break }
+            if ([System.Windows.Automation.Automation]::Compare($parent,$scope)) { return $true }
+            $parent = $tree.GetParent($parent)
+        }
+    }
+    return $false
+}
+$filled = $false
+while ([DateTime]::UtcNow -lt $deadline) {
+    $found = @()
+    $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Children',$any)
+    if ($job.anchor) {
+        $eligible = @(
+            foreach ($win in $windows) {
+                if (!(Is-AppWindow $win)) { continue }
+                foreach ($edit in $win.FindAll('Descendants',$editCondition)) {
+                    if (!$edit.Current.IsOffscreen -and $edit.Current.IsEnabled -and (Test-ChatAnchor $edit)) { $edit }
+                }
+            }
+        )
+        if ($eligible.Count -gt 1) { exit 1 }
+        if ($eligible.Count -eq 1 -and !$filled) {
+            $e = $eligible[0]
+            $val = $null
+            if ($e.TryGetCurrentPattern($valuePattern,[ref]$val) -and !$val.Current.IsReadOnly -and
+                ($val.Current.Value -ceq '' -or ($job.app -ceq 'codex' -and $val.Current.Value -cin @("`n","`r`n"))) -and (Test-ChatAnchor $e)) {
+                $filled = $true
+                $val.SetValue([string]$job.prompt)
+                if (!$job.submit -and (Matches-Draft $e)) { [Console]::WriteLine('draft'); exit 0 }
+            }
+        }
+    }
+    foreach ($win in $windows) {
+        if (!(Is-AppWindow $win)) { continue }
+        foreach ($edit in $win.FindAll('Descendants',$editCondition)) {
+            if ($job.anchor -and !(Test-ChatAnchor $edit)) { continue }
+            if (!(Matches-Draft $edit)) { continue }
+            $group = $edit
+            for ($depth = 0; $depth -lt 6; $depth++) {
+                $group = $tree.GetParent($group)
+                if (!$group -or $group.Current.ControlType -in @([System.Windows.Automation.ControlType]::Document,[System.Windows.Automation.ControlType]::Window)) { break }
+                $editors = @($group.FindAll('Descendants',$editCondition) | Where-Object { !$_.Current.IsOffscreen })
+                if ($editors.Count -ne 1) { break }
+                $unified = $job.app -ceq 'claude' -and (Test-UnifiedClaude $win $edit $group)
+                $buttons = @($group.FindAll('Descendants',$buttonCondition) | Where-Object {
+                    !$_.Current.IsOffscreen -and ($_.Current.Name -cin @('Send','Send message','Send Message','Send prompt','发送','发送消息','發送','傳送','傳送訊息') -or ($unified -and $_.Current.Name -ceq 'Start task'))
+                })
+                if ($buttons.Count -gt 1) { break }
+                if ($buttons.Count -eq 1) {
+                    if ($job.expected_model) {
+                        $expected = [regex]::Escape([string]$job.expected_model)
+                        $models = @($group.FindAll('Descendants',$buttonCondition) | Where-Object {
+                            !$_.Current.IsOffscreen -and $_.Current.Name -match ("^Model: " + $expected + "(?:$| (?:Low|Medium|High|Extra High|Max|Ultra)$)")
+                        })
+                        if ($models.Count -ne 1) { break }
+                    }
+                    if ($buttons[0].Current.IsEnabled) {
+                        $found += [PSCustomObject]@{ Editor=$edit; Button=$buttons[0]; Window=$win; Group=$group }
+                    }
+                    break
+                }
+            }
+        }
+    }
+    if ($found.Count -gt 1) { exit 1 }
+    if ($found.Count -eq 1) {
+        $match = $found[0]
+        $invoke = $null
+        if ((Is-AppWindow $match.Window) -and (Matches-Draft $match.Editor) -and $match.Button.Current.IsEnabled -and
+            $match.Button.TryGetCurrentPattern($invokePattern,[ref]$invoke)) {
+            if ($job.app -ceq 'claude' -and (!(Test-ClaudeModel $match.Group) -or
+                ($job.anchor -and !(Test-ClaudeAnchor $match.Editor)) -or
+                ($match.Button.Current.Name -ceq 'Start task' -and !(Test-UnifiedClaude $match.Window $match.Editor $match.Group)))) { exit 1 }
+            if ($job.anchor -and !(Test-ChatAnchor $match.Editor)) { exit 1 }
+            if ($job.probe_only -or ($job.anchor -and !$job.submit)) {
+                [Console]::WriteLine('draft')
+                exit 0
+            }
+            $invoke.Invoke()
+            [Console]::WriteLine('submitted')
+            exit 0
+        }
+    }
+    if ($job.anchor -and $filled -and $eligible.Count -eq 1 -and (Matches-Draft $eligible[0])) {
+        if (!$job.submit -or [DateTime]::UtcNow.AddMilliseconds(500) -gt $deadline) { [Console]::WriteLine('draft'); exit 0 }
+    }
+    Start-Sleep -Milliseconds 250
+}
+exit 1

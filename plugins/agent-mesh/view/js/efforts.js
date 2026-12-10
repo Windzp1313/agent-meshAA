@@ -43,6 +43,21 @@ export async function loadEfforts(refresh = false) {
   for (const provider of Object.keys(fields)) syncEffort(provider);
 }
 
+function fillLevels(field, levels, previous, defaultLabel, keepSaved) {
+  field.replaceChildren(el("option", {value: ""}, defaultLabel));
+  const options = keepSaved && previous && !levels.includes(previous) ? [...levels, previous] : levels;
+  for (const level of options) field.appendChild(el("option", {value: level}, level));
+  field.value = options.includes(previous) ? previous : "";
+}
+
+export function syncApiCollaboratorEffort(profile, preferred = "") {
+  const data = catalogs.openai_compat || {};
+  const configured = data.models?.[profile?.model_id];
+  const levels = configured ? Object.keys(configured) : data.suggested || [];
+  const suffix = profile?.thinking_level ? " (" + profile.thinking_level + ")" : "";
+  fillLevels(byId("sub-api-thinking"), levels, preferred, t("follow_default") + suffix, true);
+}
+
 export function syncEffort(provider, preferred) {
   const field = byId(fields[provider][1]);
   const model = selectedModel(provider);
@@ -50,14 +65,12 @@ export function syncEffort(provider, preferred) {
   const configured = Object.hasOwn(data.models || {}, model) ? data.models[model] : null;
   const levels = configured ? Object.keys(configured) : (data.suggested || []);
   const previous = preferred === undefined ? field.value : preferred;
-  field.replaceChildren(el("option", {value: ""}, t("follow_default")));
-  for (const level of levels) field.appendChild(el("option", {value: level}, level));
-  field.value = levels.includes(previous) ? previous : "";
+  fillLevels(field, levels, previous, t("follow_default"), preferred !== undefined);
   const hint = byId(field.id + "-hint");
   if (hint) hint.textContent = configured || !levels.length ? "" : local("建议档位，以模型服务实际支持为准。", "Suggested values; support depends on the provider.");
   const editor = byId(field.id + "-levels");
   if (editor) {
-    editor.value = levels.map((key) => provider === "antigravity" ? key + "=" + configured[key] : key).join(", ");
+    editor.value = levels.map((key) => provider === "antigravity" ? key + "=" + (configured?.[key] || "") : key).join(", ");
     editor.disabled = !model;
     editor.parentElement.querySelector("button").disabled = !model;
   }

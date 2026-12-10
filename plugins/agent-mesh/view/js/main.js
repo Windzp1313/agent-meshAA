@@ -231,7 +231,7 @@ async function init() {
   document.getElementById("copy-ws-btn").addEventListener("click", copySelectedWorkspace);
   document.getElementById("ctrl-select").addEventListener("change", syncControllerState);
   document.getElementById("ws-select").addEventListener("change", onWorkspaceChanged);
-  document.getElementById("open-add-agent-btn").addEventListener("click", showAddAgentStep);
+  document.getElementById("open-add-agent-btn").addEventListener("click", () => showAddAgentStep());
   document.getElementById("confirm-add-agent-btn").addEventListener("click", confirmAddAgent);
 
   document.getElementById("sub-codex-sandbox").addEventListener("change", syncCodexSandboxWarn);
@@ -250,7 +250,7 @@ async function init() {
   document.getElementById("sub-ag-model").addEventListener("change", (e) => {
     document.getElementById("sub-ag-custom-model-wrap").classList.toggle("hidden", e.target.value !== "__custom__");
   });
-  document.getElementById("sub-api-select").addEventListener("change", updateApiSelectionSummary);
+  document.getElementById("sub-api-select").addEventListener("change", () => updateApiSelectionSummary());
   document.getElementById("sub-claude-inst").addEventListener("change", updateClaudeInstanceModeNote);
   document.getElementById("sub-rescan-btn").addEventListener("click", () =>
     runSafe(async () => {

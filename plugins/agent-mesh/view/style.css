@@ -469,6 +469,8 @@ textarea {
   line-height: 1.5;
 }
 
+#project-add-agent-view input[type="checkbox"] { width: auto; }
+
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .divider { border: none; border-top: 1px solid var(--line); margin: 12px 0; }
 
@@ -533,7 +535,7 @@ textarea {
 
 .segmented {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
   gap: 4px;
   padding: 3px;
   border-radius: 8px;

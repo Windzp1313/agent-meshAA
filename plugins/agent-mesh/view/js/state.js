@@ -16,6 +16,8 @@ export const state = {
 
   // Project modal state
   draftCollaborators: [],
+  editingAgentIndex: -1,
+  editingController: null,
   addAgentType: "openai_compat",
   projectStep: "main", // "main" | "add_agent"
   editingProjectTitle: "",

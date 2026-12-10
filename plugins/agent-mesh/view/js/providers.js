@@ -1,7 +1,28 @@
 import { t, thinkingLabel } from "./i18n.js";
 import { el, state } from "./state.js";
 
+export function isExternalDesktop(type) {
+  return type === "codex_desktop" || type === "claude_desktop";
+}
+
+function desktopProvider(type, panelId, tagClass) {
+  return {
+    type, panelId, tagClass, tabKey: type,
+    formatCardChip(c) {
+      return { text: c.label || t(type), title: c.workspace_path || t(type) };
+    },
+    renderDraftMain(c, head, main) {
+      head.appendChild(el("span", {className: "tag " + tagClass}, t(type)));
+      if (c.label && c.label !== t(type)) head.appendChild(el("span", null, c.label));
+      main.appendChild(head);
+      if (c.workspace_path) main.appendChild(el("div", {className: "agent-item-sub"}, c.workspace_path));
+    },
+  };
+}
+
 export const PROVIDER_REGISTRY = [
+  desktopProvider("codex_desktop", "sub-codex-desktop-panel", "codex"),
+  desktopProvider("claude_desktop", "sub-claude-desktop-panel", "claude"),
   {
     type: "openai_compat",
     panelId: "sub-api-panel",
@@ -17,7 +38,8 @@ export const PROVIDER_REGISTRY = [
       head.appendChild(el("span", { className: "tag api" }, t("tab_api")));
       head.appendChild(el("span", null, (m && m.name) || c.label || c.model_ref));
       if (m && m.model_id) head.appendChild(el("span", { className: "tag" }, m.model_id));
-      if (m && m.thinking_level) head.appendChild(el("span", { className: "tag" }, thinkingLabel(m.thinking_level)));
+      const level = c.effort_override || m?.thinking_level || c.thinking_level;
+      if (level) head.appendChild(el("span", { className: "tag" }, thinkingLabel(level)));
       main.appendChild(head);
       if (m && m.api_base) main.appendChild(el("div", { className: "agent-item-sub" }, m.api_base));
     },

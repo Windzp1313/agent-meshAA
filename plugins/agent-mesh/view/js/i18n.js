@@ -16,6 +16,16 @@ const STRINGS = {
     create_project_title: "创建协作项目",
     edit_project_title: "编辑协作项目",
     add_agent_title: "添加 AI Agent 协作",
+    edit_agent_title: "编辑协作 AI Agent",
+    apply_agent_btn: "应用修改",
+    agent_conflict: "项目中已有这个协作者，请编辑对应条目。",
+    codex_desktop: "Codex Desktop",
+    claude_desktop: "Claude Desktop",
+    claude_desktop_expected_model: "预期模型（可选，按客户端显示填写，仅用于发送前校验）",
+    desktop_agent_label: "协作者名称",
+    desktop_auto_send: "Windows 自动发送：仅在唯一客户端窗口中准确匹配草稿和发送按钮时发送，否则留待手动确认。",
+    codex_desktop_hint: "使用本机 Codex 桌面客户端。在客户端选择模型和思考等级，并继续同一段对话。",
+    claude_desktop_hint: "使用 Cage 外的 Claude 桌面客户端。请在客户端选择当前账号可用的模型（如 Fable 5.2），确认并发送首条消息。API 模型的聊天记录不会同步到这里。",
     step_controller: "1. 选择主控桌面实例",
     ctrl_nocode_warn: "该账号为 Free 套餐，仍可正常选择下方项目目录并编组 Codex、API 模型或 Antigravity 协作。",
     step_workspace: "2. 选择主控内的项目",
@@ -116,12 +126,6 @@ const STRINGS = {
     st_cancelled: "已取消",
     st_error: "出错",
     th_default: "默认",
-    th_minimal: "极低",
-    th_low: "低",
-    th_medium: "中",
-    th_high: "高",
-    th_xhigh: "最高",
-    th_max: "最高",
     default_ctrl: "默认主控工作台",
     manual_ws_opt: "+ 手动输入项目路径...",
     delete_proj_title: "删除协作项目",
@@ -154,6 +158,16 @@ const STRINGS = {
     create_project_title: "New Collaboration Project",
     edit_project_title: "Edit Collaboration Project",
     add_agent_title: "Add AI Collaborator",
+    edit_agent_title: "Edit AI Collaborator",
+    apply_agent_btn: "Apply Changes",
+    agent_conflict: "This collaborator is already in the project. Edit its existing entry.",
+    codex_desktop: "Codex Desktop",
+    claude_desktop: "Claude Desktop",
+    claude_desktop_expected_model: "Expected model (optional, enter the name shown in the client for the pre-send check)",
+    desktop_agent_label: "Collaborator name",
+    desktop_auto_send: "Automatically send on Windows when the app has one matching window, draft, and Send button. Otherwise review the draft manually.",
+    codex_desktop_hint: "Use the local Codex desktop client to select the model and effort and continue the same chat.",
+    claude_desktop_hint: "Use the standalone Claude desktop app. Choose a model available to your account (such as Fable 5.2), then review and send the first message. API chat history is separate.",
     step_controller: "1. Primary Controller Profile",
     ctrl_nocode_warn: "This profile is on the Free plan. You can still select a workspace below and collaborate with Codex, API models, or Antigravity.",
     step_workspace: "2. Workspace Folder",
@@ -254,12 +268,6 @@ const STRINGS = {
     st_cancelled: "Cancelled",
     st_error: "Error",
     th_default: "Default",
-    th_minimal: "Minimal",
-    th_low: "Low",
-    th_medium: "Medium",
-    th_high: "High",
-    th_xhigh: "Max",
-    th_max: "Max",
     default_ctrl: "Default Controller",
     manual_ws_opt: "+ Enter workspace path manually...",
     delete_proj_title: "Delete Project",
@@ -296,8 +304,7 @@ export function t(key) {
 }
 
 export function thinkingLabel(val) {
-  const key = val ? "th_" + String(val).toLowerCase() : "th_default";
-  return t(key) !== key ? t(key) : val;
+  return val ? String(val) : t("th_default");
 }
 
 export function statusLabel(status) {

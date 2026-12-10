@@ -1,7 +1,7 @@
 # Agent Mesh
 
 > Multi-AI background orchestration plugin for **Claude Cage** (`>= 0.2.0`).  
-> 多 AI 后台协作插件，专为 **Claude Cage** 设计：零鼠标干扰、不抢窗口焦点、零第三方 Python 依赖、支持深浅双主题与中英双语界面。
+> 多 AI 协作插件，支持后台执行和外部桌面聊天。桌面模式会打开客户端窗口。
 
 ---
 
@@ -11,7 +11,7 @@
   纯 Python 3 标准库实现，模块化架构（`mesh_core/` + `providers/` 适配器注册表），多线程并发 MCP 服务，等待回复不阻塞 UI 与接力信箱。
 - **自定义推理 API 模型 / Custom OpenAI-Compatible APIs**  
   在右上角「模型设置」集中管理 DeepSeek、OpenAI、OpenRouter、Ollama 等任意兼容接口（强制仅允许 `https://` 或本机回环地址）；支持按模型编辑可用思考等级并设置默认值。API Key 隔离存储于本机 `~/.agent-mesh/secrets.json`（POSIX `0600` 原子创建、Windows 当前用户 ACL 收紧）。
-- **本机 Codex 桌面端 / CLI 原生协作 / Local Codex Desktop & CLI**  
+- **本机 Codex CLI / Local Codex CLI**
   跨平台自动发现本机 Codex CLI / Codex Desktop（含 Windows / macOS Homebrew / nvm / fnm / Linux）、项目列表与模型，通过 `codex app-server --stdio`（带 `codex exec` 回退）无鼠标后台执行。**默认安全模式为 `read-only`（只读审查）**，需修改代码时可按项目显式切换为 `workspace-write`。
 - **多桌面实例协作与协作信箱 / Multi-Instance Relay Inbox**  
   主界面直达「协作信箱」实时角标，支持在面板内直接查看并回复待接力任务（`mesh_check_inbox` / `mesh_reply_inbox`），也支持通过环境变量配置本地 CLI 直接执行。
@@ -21,6 +21,24 @@
   支持按项目、日期（`YYYY-MM-DD`）、协作 AI、关键词分页查询（每页 10 条），采用纯 DOM 安全 Markdown 渲染回复与折叠思考过程，并支持随时中止运行中的后台任务（`mesh_cancel_conversation`）。
 
 ---
+
+## 使用独立桌面客户端
+
+1. 打开项目的「编辑」。在已有协作者旁点「编辑」，修改后点「应用修改」，再保存项目。思考等级直接显示提供方的英文值，例如 `high`、`xhigh` 和 `max`。
+2. 通过「添加协作 AI」分别添加 **Codex Desktop** 或 **Claude Desktop**。两者会打开本机客户端。原有 Codex、桌面实例和 API 模型仍可单独使用。给桌面协作者取容易区分的名称，派单时告诉主控该名称。
+3. Codex Desktop 会在选择的工作区打开带标记的草稿。可在协作者设置里关闭自动发送。插件在能核实草稿、原生会话和最终回复时自动回传；无法核实时会保留草稿并提示。桌面端接续写入使用客户端，历史查询使用只读接口。
+4. Claude Desktop 默认由你在客户端选模型并发送。在协作者设置里可指定预期模型，例如 `claude-fable-5-2`。切换账户、开启模型或计费由客户端管理。通过 API 协作者提交过的消息不会导入桌面历史。绑定链接时请用自己的 `https://claude.ai/chat/<UUID>`，不要提供公开分享链接。
+5. 在「会话」详情或「协作信箱」可绑定或打开原聊天。如果自动回传不可用，可将客户端回复贴回信箱。「复制完整草稿」会保留用于关联这一轮的标记。桌面自动操作依赖 Windows 的可访问性控件、PowerShell 7 和已识别的应用。无法唯一确认时请在客户端操作。
+
+Claude Desktop 需要加载本地回复工具才能把回答交还给主控。将以下命令的两个路径替换为**当前外部 Claude Desktop 使用的配置文件**和**实际已安装插件目录**。注册仅添加 `agentmesh1-reply`，工具只接受对应未完成轮次的一次性回执。保留现有配置并在变更前备份，重开 Claude Desktop 后生效。
+
+```shell
+python scripts/register_desktop_reply.py --config "<desktop-profile>/claude_desktop_config.json" --plugin-dir "<installed-plugin>"
+```
+
+运行 `python scripts/package_plugin.py --alias agentmesh1` 可同时生成原名和独立命名的插件包。两版共享项目数据，含新桌面协作者的项目请在新版编辑。
+
+桌面链接的支持范围见 [Codex 桌面文档](https://learn.chatgpt.com/docs/app/commands) 和 [Claude Desktop 帮助](https://support.claude.com/en/articles/14729294-open-claude-desktop-with-a-link)。
 
 ## 界面预览 / Screenshots
 

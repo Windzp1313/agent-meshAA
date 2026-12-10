@@ -111,6 +111,10 @@
             </div>
             <div id="sub-api-summary" class="hint-box hidden"></div>
           </div>
+          <div class="field">
+            <label for="sub-api-thinking"><span data-i18n="thinking_label">思考等级</span></label>
+            <select id="sub-api-thinking"></select>
+          </div>
         </div>
 
         <!-- Option 2: Local Codex Desktop / CLI -->
@@ -155,6 +159,31 @@
               通过本机 Codex CLI 无鼠标后台执行，复用已登录的 Codex 账号、模型与代理，支持多轮续聊与随时取消。
             </div>
           </div>
+        </div>
+
+        <div id="sub-codex-desktop-panel" class="hidden">
+          <div class="field">
+            <label for="codex_desktop-label" data-i18n="desktop_agent_label">协作者名称</label>
+            <input id="codex_desktop-label" placeholder="Codex Desktop" />
+          </div>
+          <div class="field">
+            <label for="codex_desktop-workspace" data-i18n="codex_proj_label">Codex 项目 / 工作目录</label>
+            <input id="codex_desktop-workspace" />
+          </div>
+          <div class="hint-box" data-i18n="codex_desktop_hint"></div>
+          <label><input id="codex_desktop-auto-send" type="checkbox" /> <span data-i18n="desktop_auto_send"></span></label>
+        </div>
+        <div id="sub-claude-desktop-panel" class="hidden">
+          <div class="field">
+            <label for="claude_desktop-label" data-i18n="desktop_agent_label">协作者名称</label>
+            <input id="claude_desktop-label" placeholder="Claude Desktop" />
+          </div>
+          <div class="field">
+            <label for="claude_desktop-model" data-i18n="claude_desktop_expected_model">预期模型（可选，仅用于自动发送校验）</label>
+            <input id="claude_desktop-model" placeholder="claude-fable-5-2" />
+          </div>
+          <div class="hint-box" data-i18n="claude_desktop_hint"></div>
+          <label><input id="claude_desktop-auto-send" type="checkbox" /> <span data-i18n="desktop_auto_send"></span></label>
         </div>
 
         <!-- Option 3: Secondary Desktop Instance -->
