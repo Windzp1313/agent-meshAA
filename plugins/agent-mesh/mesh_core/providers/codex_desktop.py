@@ -376,6 +376,8 @@ def configure_codex_draft(prompt, anchor, submit, model, effort):
         result = json.loads(proc.stdout) if proc.returncode == 0 else {}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
+    if isinstance(result, dict) and result.get("reason") in {"focus", "picker"}:
+        return {"reason": result["reason"]}
     if (not isinstance(result, dict) or result.get("applied") is not True
             or result.get("delivery") not in ({"draft", "submitted"} if submit else {"draft"})):
         return {}
@@ -483,6 +485,8 @@ class CodexDesktopAdapter(ProviderAdapter):
                 delivery = receipt.get("delivery", "manual")
                 if not receipt.get("applied"):
                     note = "未能在 Codex Desktop 核实指定的模型与思考等级，未自动发送。请在原聊天核对设置与完整草稿。"
+                    if receipt.get("reason") == "focus":
+                        note = "Windows 未将 Codex Desktop 切到前台，插件没有发送。请打开目标草稿，再重试。"
                 elif delivery == "draft":
                     note = "已在 Codex Desktop 切换并核实模型和思考等级。请核对草稿后发送。"
             elif new:

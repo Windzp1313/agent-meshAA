@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $job = [Console]::In.ReadToEnd() | ConvertFrom-Json
 if ($job.app -notin @('codex','claude') -or [string]::IsNullOrEmpty($job.prompt)) { exit 1 }
+. (Join-Path $PSScriptRoot 'windows_draft_value.ps1')
 Add-Type -AssemblyName UIAutomationClient
 $any = [System.Windows.Automation.Condition]::TrueCondition
 $tree = [System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -27,7 +28,7 @@ function Matches-Draft($edit) {
     $v = $null
     if ($edit.Current.IsOffscreen -or !$edit.Current.IsEnabled -or
         !$edit.TryGetCurrentPattern($valuePattern,[ref]$v) -or $v.Current.IsReadOnly) { return $false }
-    return $v.Current.Value.Replace("`r`n","`n") -ceq $want
+    return Test-MeshDraftValue $v.Current.Value $want $job.app
 }
 function Test-ClaudeModel($group) {
     if (!$job.expected_model -and !$job.expected_effort) { return $true }
@@ -170,9 +171,12 @@ while ([DateTime]::UtcNow -lt $deadline) {
                     try {
                         Set-CxSelection $match $job.model $job.effort
                     } catch {
+                        $failure = $_.Exception.Message
                         # Restore the original choices when the draft still belongs to us.
                         try { Set-CxSelection $match $before.Model $before.Level } catch {}
-                        exit 1
+                        $reason = if ($failure -match 'foreground|target the Power') { 'focus' } else { 'picker' }
+                        [Console]::WriteLine((@{applied=$false;reason=$reason} | ConvertTo-Json -Compress))
+                        exit 0
                     }
                     $cxApplied=$true
                     continue  # Re-find the editor and Send button after menus re-render.

@@ -2,6 +2,7 @@
 # This helper never types, submits prompts or accepts dialogs.
 $ErrorActionPreference = 'Stop'
 $job = [Console]::In.ReadToEnd() | ConvertFrom-Json
+. (Join-Path $PSScriptRoot 'windows_draft_value.ps1')
 Add-Type -AssemblyName UIAutomationClient
 $u = [System.Windows.Automation.AutomationElement]
 $ct = [System.Windows.Automation.ControlType]
@@ -28,7 +29,7 @@ function Target {
                 $value = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Replace("`r`n","`n")
                 if ($job.action -eq 'catalog' -and $script:scanEditor -and ![System.Windows.Automation.Automation]::Compare($edit,$script:scanEditor)) { continue }
                 if ($job.action -eq 'catalog' -and $script:scanWasEmpty -and ![string]::IsNullOrWhiteSpace($value)) { continue }
-                if ($job.action -eq 'apply' -and $value -cne ([string]$job.prompt).Replace("`r`n","`n")) { continue }
+                if ($job.action -eq 'apply' -and !(Test-MeshDraftValue $value ([string]$job.prompt) claude)) { continue }
                 $buttons = @(Elements $group $ct::Button | Where-Object { $_.Current.Name -match '^Model: ' })
                 if ($buttons.Count -eq 1) { [PSCustomObject]@{win=$win; button=$buttons[0]; edit=$edit; empty=[string]::IsNullOrWhiteSpace($value)} }
             }

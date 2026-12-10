@@ -72,7 +72,7 @@ function Select-CxModel($match,$model) {
     }
     throw 'This model is unavailable in the desktop picker.'
 }
-function Send-CxArrow($match,$item,[int]$key) {
+function Initialize-CxWindowApi {
     if (!('MeshPickerKeyboard' -as [type])) {
         Add-Type -TypeDefinition @"
 using System;
@@ -82,6 +82,7 @@ public static class MeshPickerKeyboard {
         public int cbSize, flags; public IntPtr active,focus,capture,menu,move,caret; public int left,top,right,bottom;
     }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr unused);
     [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint id, ref GUI info);
     [DllImport("user32.dll")] public static extern bool IsChild(IntPtr root, IntPtr child);
@@ -89,6 +90,22 @@ public static class MeshPickerKeyboard {
 }
 "@
     }
+}
+function Request-CxForeground($match) {
+    Initialize-CxWindowApi
+    Confirm-CxChat $match
+    $root=[intptr]$match.Window.Current.NativeWindowHandle
+    if ([MeshPickerKeyboard]::GetForegroundWindow() -eq $root) { return }
+    # Deep-link activation may finish after the composer is exposed to accessibility.
+    [void][MeshPickerKeyboard]::SetForegroundWindow($root)
+    for ($i=0; $i -lt 12; $i++) {
+        if ([MeshPickerKeyboard]::GetForegroundWindow() -eq $root) { Confirm-CxChat $match; return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Desktop is not foreground.'
+}
+function Send-CxArrow($match,$item,[int]$key) {
+    Initialize-CxWindowApi
     Confirm-CxChat $match
     $root=[intptr]$match.Window.Current.NativeWindowHandle
     if ([MeshPickerKeyboard]::GetForegroundWindow() -ne $root) { throw 'Desktop is no longer foreground.' }
@@ -112,6 +129,7 @@ function Set-CxSelection($match,$model,$level) {
     Confirm-CxChat $match
     $initial=Get-CxSelection $match.Group
     if (!$model) { $model=$initial.Model }
+    if ($initial.Model -cne $model -or ($level -and $initial.Level -cne $level)) { Request-CxForeground $match }
     if ($initial.Model -cne $model) {
         Select-CxModel $match $model
         for ($i=0;$i -lt 14;$i++) {

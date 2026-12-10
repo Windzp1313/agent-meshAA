@@ -152,6 +152,19 @@ class CodexDesktopTests(unittest.TestCase):
         self.submit.assert_not_called()
         self.fill.assert_not_called()
 
+    def test_focus_failure_explains_unsent_draft(self):
+        collab = self.adapter.clean_collaborator_input(
+            {"model": "gpt-request", "desktop_auto_send": True}, 0, str(self.root)
+        )
+        with patch.object(self.d, "configure_codex_draft", return_value={"reason": "focus"}):
+            result = self.adapter.start_conversation(
+                {"key": "demo", "display_name": "demo"}, collab, "probe", None, None, None, None
+            )
+        self.assertEqual(result["status"], "waiting_relay")
+        self.assertIn("前台", result["desktop_note"])
+        self.assertFalse(result["desktop_settings_applied"])
+        self.submit.assert_not_called()
+
     def test_match_exact_user_turn_and_final_answer(self):
         marker = "[mesh-z]"
         user = {
