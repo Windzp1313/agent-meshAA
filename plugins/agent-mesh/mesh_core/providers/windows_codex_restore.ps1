@@ -24,7 +24,7 @@ function Is-AppWindow($window) {
 }
 function Matches-Draft($edit) {
     $value=$null
-    return !$edit.Current.IsOffscreen -and $edit.Current.IsEnabled -and $edit.Current.ClassName -ceq 'ProseMirror' -and
+    return !$edit.Current.IsOffscreen -and $edit.Current.IsEnabled -and $edit.Current.ClassName -cmatch '(?:^| )ProseMirror(?: |$)' -and
         $edit.TryGetCurrentPattern($valuePattern,[ref]$value) -and !$value.Current.IsReadOnly -and
         $value.Current.Value -cin @('',"`n","`r`n")
 }
@@ -32,6 +32,13 @@ function Find-ChatPane($edit) {
     for ($parent=$raw.GetParent($edit); $parent; $parent=$raw.GetParent($parent)) {
         if ($parent.Current.ClassName -cmatch '(?:^| )thread-scroll-container(?: |$)') { return $parent }
         if ($parent.Current.ControlType -in @($ct::Window,$ct::Document)) { break }
+    }
+}
+function Read-BubbleText($node,[int]$depth) {
+    if ($depth -gt 32) { throw 'Unexpected chat message structure.' }
+    if ($node.Current.ControlType -eq $ct::Text) { return [string]$node.Current.Name }
+    for ($child=$raw.GetFirstChild($node); $child; $child=$raw.GetNextSibling($child)) {
+        Read-BubbleText $child ($depth + 1)
     }
 }
 function Test-ChatAnchor($edit) {
@@ -43,8 +50,13 @@ function Test-ChatAnchor($edit) {
         for ($parent=$raw.GetParent($texts[$i]); $parent; $parent=$raw.GetParent($parent)) {
             if ([System.Windows.Automation.Automation]::Compare($parent,$pane)) { break }
             if ($parent.Current.ClassName -cmatch '(?:^| )bg-user-message(?: |$)') {
-                $content=@($parent.FindAll('Descendants',$textCondition) | ForEach-Object { $_.Current.Name }) -join "`n"
-                return [string]::Equals($content.Replace("`r`n","`n"),$job.prompt.Replace("`r`n","`n"),[StringComparison]::Ordinal)
+                # Chromium may omit its first text leaf from FindAll on a raw, unexposed group.
+                $parts=@(Read-BubbleText $parent 0)
+                $expected=$job.prompt.Replace("`r`n","`n")
+                foreach ($separator in @('',"`n")) {
+                    if ([string]::Equals(($parts -join $separator).Replace("`r`n","`n"),$expected,[StringComparison]::Ordinal)) { return $true }
+                }
+                return $false
             }
         }
     }
