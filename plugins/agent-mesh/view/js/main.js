@@ -1,3 +1,4 @@
+import { bindEffortEditors, loadEfforts } from "./efforts.js";
 import { applyDomI18n, getLang, setLocale, t } from "./i18n.js";
 import {
   bindModalCallbacks,
@@ -149,6 +150,7 @@ async function discoverResources(forceRefresh) {
     state.discoveredCodexModels = data.codex_models || [];
     state.codexDefaultModel = data.codex_default_model || "";
     state.codexAvailable = !!data.codex_available;
+    await loadEfforts(forceRefresh);
     state.discoveredInstances = data.desktop_instances || [];
     state.agBridgeOnline = !!data.antigravity_bridge_online;
     document.getElementById("codex-pill").classList.toggle("hidden", !state.codexAvailable);
@@ -337,6 +339,7 @@ async function init() {
     // standalone preview
   }
 
+  bindEffortEditors();
   await refreshAll(false);
 }
 

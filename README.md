@@ -10,7 +10,7 @@
 - **开箱即用的内置引擎 / Embedded Zero-Setup Backend**  
   纯 Python 3 标准库实现，模块化架构（`mesh_core/` + `providers/` 适配器注册表），多线程并发 MCP 服务，等待回复不阻塞 UI 与接力信箱。
 - **自定义推理 API 模型 / Custom OpenAI-Compatible APIs**  
-  在右上角「模型设置」集中管理 DeepSeek、OpenAI、OpenRouter、Ollama 等任意兼容接口（强制仅允许 `https://` 或本机回环地址）；支持配置思考等级（`minimal` / `low` / `medium` / `high` / `xhigh`）。API Key 隔离存储于本机 `~/.agent-mesh/secrets.json`（POSIX `0600` 原子创建、Windows 当前用户 ACL 收紧）。
+  在右上角「模型设置」集中管理 DeepSeek、OpenAI、OpenRouter、Ollama 等任意兼容接口（强制仅允许 `https://` 或本机回环地址）；支持按模型编辑可用思考等级并设置默认值。API Key 隔离存储于本机 `~/.agent-mesh/secrets.json`（POSIX `0600` 原子创建、Windows 当前用户 ACL 收紧）。
 - **本机 Codex 桌面端 / CLI 原生协作 / Local Codex Desktop & CLI**  
   跨平台自动发现本机 Codex CLI / Codex Desktop（含 Windows / macOS Homebrew / nvm / fnm / Linux）、项目列表与模型，通过 `codex app-server --stdio`（带 `codex exec` 回退）无鼠标后台执行。**默认安全模式为 `read-only`（只读审查）**，需修改代码时可按项目显式切换为 `workspace-write`。
 - **多桌面实例协作与协作信箱 / Multi-Instance Relay Inbox**  
@@ -115,6 +115,14 @@ python scripts/install_local.py
 | `mesh_check_inbox` / `mesh_reply_inbox` | model, app | 协作信箱查收与接力回复 |
 
 ---
+
+## 模型与思考等级（1.1）
+
+- 在协作者的模型选择框或 API 模型设置里先选模型，再选思考等级。「编辑此模型的档位」可添加或替换选项；清空后点保存恢复自动发现。自定义配置按提供方与模型 ID 保存在 `~/.agent-mesh/model_efforts.json`。编辑档位不会修改账号权限。
+- Codex 从当前 Codex 配置指定的模型目录及 `models_cache.json` 读取每个模型支持的档位。Antigravity 从可用的 `agy models` 命令识别模型和变体；当 CLI 未安装或账号目录不匹配时，可手动填写形如 `high=gemini-4-neon-high, xhigh=gemini-4-neon-xhigh` 的映射。只有真实的模型 ID 会发给 Sidecar。兼容 API 支持自定义 `reasoning_effort` 值；若上游拒绝，不会丢掉这个参数后重试。Claude 桌面接力模式只向收件人展示请求的档位，不声称已经切换桌面模型。
+- 对主控说「在原来的 Codex 会话里，这一轮用 ultra」或「从下一轮起，这条会话都用这个模型和 high 档」。主控可先调用 `mesh_list_efforts`，再使用 `mesh_send_message` 的 `model`、`thinking_level` 与 `scope`（`turn` 或 `conversation`）。未指定时保留会话默认值。API 会话始终使用原来的服务地址和密钥。改变模型不会迁移到另一个提供方，也不会重启正在生成的轮次。
+- 给已有 Antigravity 会话切换模型需要同步更新 Antigravity 托管的 `sidecar/bridge_sidecar.py` 并重启该 Sidecar。插件 ZIP 不含 Sidecar。若会话原本没有显式模型，先通过 `scope=conversation` 设置一个模型，以便临时切换后还原。
+- 通过 `python -m unittest discover -s tests -v` 运行隔离的离线测试，再用 `python scripts/package_plugin.py` 验证并打包。现有 Codex 会话若被其他进程占用，必须先释放才可续聊。
 
 ## License
 

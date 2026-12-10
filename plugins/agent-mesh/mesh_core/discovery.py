@@ -80,6 +80,15 @@ def ag_bridge_request(
         with opener.open(req, timeout=timeout) as resp:
             parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
             return parsed if isinstance(parsed, dict) else None
+    except urllib.error.HTTPError as exc:
+        if method != "GET":
+            try:
+                detail = json.loads(exc.read(8192))
+            except (ValueError, OSError):
+                detail = {}
+            reason = (detail.get("command_result") or {}).get("stderr") or detail.get("error")
+            raise RuntimeError(f"Antigravity rejected the request (HTTP {exc.code}): {str(reason or exc.reason)[:500]}") from exc
+        return None
     except Exception:
         return None
 

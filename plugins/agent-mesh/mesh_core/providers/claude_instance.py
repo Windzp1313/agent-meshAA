@@ -99,7 +99,7 @@ def _run_claude_instance_turn(
         if model.strip():
             cmd.extend(["--model", model.strip()])
         effort = thinking_level.strip().lower()
-        if effort in ("low", "medium", "high", "max"):
+        if effort:
             cmd.extend(["--effort", effort])
         if claude_session_id.strip():
             cmd.extend(["--resume", claude_session_id.strip()])

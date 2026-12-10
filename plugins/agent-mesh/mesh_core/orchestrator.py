@@ -21,6 +21,7 @@ from .discovery import (
     probe_antigravity_bridge,
     probe_codex,
 )
+from .efforts import codex_defaults, resolve_effort
 from .providers import (
     finalize_turn,
     get_provider,
@@ -423,8 +424,7 @@ def save_model(body: dict[str, Any]) -> dict[str, Any]:
         key = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "-", name or model_id).strip("-").lower() or secrets.token_hex(4)
     if not model_id:
         raise ValueError("model_id is required")
-    if thinking_level not in ("", "minimal", "low", "medium", "high", "xhigh"):
-        raise ValueError("invalid thinking_level")
+    resolve_effort("openai_compat", model_id, thinking_level)
 
     raw_api_key = str(body.get("api_key") or "").strip()
     if raw_api_key:
@@ -465,6 +465,7 @@ def create_conversation(
     project_dir: str | None = None,
     model: str | None = None,
     profile: str | None = None,
+    thinking_level: str | None = None,
 ) -> dict[str, Any]:
     proj, collab = resolve_project_and_collaborator(
         project_key=project,
@@ -475,6 +476,11 @@ def create_conversation(
     adapter = get_provider(str(collab["type"]))
     if adapter is None:
         raise RuntimeError(f"Unsupported collaborator provider: {collab['type']}")
+    collab = dict(collab)
+    if thinking_level is not None:
+        collab["thinking_level"] = thinking_level
+    selected = model or collab.get("model") or collab.get("model_id") or ""
+    resolve_effort(collab["type"], selected, collab.get("thinking_level", ""))
     return adapter.start_conversation(
         proj=proj,
         collab=collab,
@@ -491,6 +497,9 @@ def send_message(
     message: str,
     title: str | None = None,
     project_dir: str | None = None,
+    model: str | None = None,
+    thinking_level: str | None = None,
+    scope: str = "turn",
 ) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     with StateLock():
@@ -500,13 +509,49 @@ def send_message(
     adapter = get_provider(prov)
     if adapter is None:
         raise RuntimeError(f"Unsupported conversation provider: {prov}")
-    return adapter.send_followup(
+    if scope not in ("turn", "conversation"):
+        raise ValueError("scope must be turn or conversation")
+    previous_model = rec.get("model") or ""
+    selected = previous_model if model is None else model.strip()
+    level = rec.get("thinking_level", "") if thinking_level is None else thinking_level.strip()
+    resolve_effort(prov, selected, level)
+    changing = model is not None or thinking_level is not None
+    if prov == "antigravity" and changing and scope == "turn" and not previous_model:
+        raise ValueError("Set a conversation model first so Antigravity can restore it after a one-turn override.")
+    # Pass a copy so a one-turn override cannot alter the saved conversation defaults.
+    effective = dict(rec, model=selected, thinking_level=level)
+    effective["_override_model"] = changing or bool(rec.get("restore_model"))
+    restore_codex = None
+    if prov == "codex":
+        if changing and scope == "turn":
+            restore_codex = rec.get("restore_codex") or codex_defaults(previous_model, rec.get("thinking_level"))
+        elif not changing and rec.get("restore_codex"):
+            effective.update(rec["restore_codex"])
+    result = adapter.send_followup(
         conversation_id=cid,
-        rec=rec,
+        rec=effective,
         message=message,
         title=title,
         project_dir=project_dir,
     )
+
+    if result.get("ok") and (changing or rec.get("restore_model") or rec.get("restore_codex")):
+        with StateLock():
+            convs = load_json_file(CONVS_FILE)
+            current = convs.get(cid, {})
+            if scope == "conversation" and changing:
+                current.update(model=selected, thinking_level=level)
+            if prov == "codex":
+                if restore_codex:
+                    current["restore_codex"] = restore_codex
+                else:
+                    current.pop("restore_codex", None)
+            if prov == "antigravity":
+                current["restore_model"] = changing and scope == "turn"
+            convs[cid] = current
+            save_json_file(CONVS_FILE, convs)
+    result.update(requested_model=effective["model"], requested_thinking_level=effective["thinking_level"], scope=scope)
+    return result
 
 
 def cancel_conversation(conversation_id: str) -> dict[str, Any]:
@@ -797,6 +842,8 @@ def check_inbox(account: str | None = None) -> dict[str, Any]:
                 "target_number": rec.get("target_number"),
                 "updated_at": rec.get("updated_at"),
                 "last_prompt": rec.get("last_prompt"),
+                "requested_model": tr.get("model") or rec.get("model") or "",
+                "requested_thinking_level": tr.get("thinking_level", rec.get("thinking_level", "")),
                 "turns": tr.get("turns") or [],
             }
         )

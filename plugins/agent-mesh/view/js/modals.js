@@ -1,3 +1,4 @@
+import { syncEffort } from "./efforts.js";
 import { getLang, statusLabel, t, thinkingLabel } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
 import { getProviderMeta, PROVIDER_REGISTRY } from "./providers.js";
@@ -435,6 +436,7 @@ export function populateAddAgentPanel() {
       updateClaudeInstanceModeNote();
     }
   }
+  if (state.addAgentType !== "openai_compat") syncEffort(state.addAgentType, "");
 }
 
 export async function confirmAddAgent() {
@@ -729,7 +731,7 @@ export function resetModelForm() {
   document.getElementById("m-name").value = "";
   document.getElementById("m-id").value = "";
   document.getElementById("m-base").value = "";
-  document.getElementById("m-thinking").value = "";
+  syncEffort("openai_compat", "");
   document.getElementById("m-apikey").value = "";
   document.getElementById("m-apikey").placeholder = t("api_key_ph");
   document.getElementById("m-system").value = "";
@@ -741,7 +743,7 @@ function fillModelForm(key, m) {
   document.getElementById("m-name").value = m.name || "";
   document.getElementById("m-id").value = m.model_id || "";
   document.getElementById("m-base").value = m.api_base || "";
-  document.getElementById("m-thinking").value = m.thinking_level || "";
+  syncEffort("openai_compat", m.thinking_level || "");
   document.getElementById("m-apikey").value = "";
   document.getElementById("m-apikey").placeholder = m.has_api_key
     ? (m.api_key_masked || "****") + t("api_key_keep_hint")
@@ -868,6 +870,10 @@ export async function loadInboxList() {
       const meta = el("div", { className: "session-meta" });
       if (item.collaborator_label) meta.appendChild(el("span", { className: "tag claude" }, item.collaborator_label));
       if (item.project_key) meta.appendChild(el("span", { className: "tag" }, item.project_key));
+      if (item.requested_model || item.requested_thinking_level) {
+        const settings = [item.requested_model, item.requested_thinking_level].filter(Boolean).join(" · ");
+        meta.appendChild(el("span", {className: "tag"}, settings));
+      }
       if (item.updated_at) meta.appendChild(el("span", null, formatTime(item.updated_at)));
       card.appendChild(meta);
 

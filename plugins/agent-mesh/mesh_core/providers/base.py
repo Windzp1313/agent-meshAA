@@ -207,6 +207,8 @@ def read_local_session_summary(conversation_id: str, last_n: int = 20) -> dict[s
         "latest_reply": latest_reply,
         "waiting_approval": status == "waiting_relay",
         "inferred_state": status,
+        "model": data.get("model"),
+        "thinking_level": data.get("thinking_level", ""),
         "error": data.get("error"),
         "turns": turns[-last_n:] if last_n > 0 else turns,
         "recent_steps": [],

@@ -18,6 +18,7 @@ from typing import Any
 
 # Ensure sibling mesh_core package is importable regardless of current working directory
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_core import efforts
 import mesh_core as engine  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -44,6 +45,25 @@ def resolve_text_input(text: str | None, file_path: str | None, label: str) -> s
 
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "mesh_list_efforts",
+        "description": "List detected and user-configured thinking levels by model for one provider.",
+        "inputSchema": {"type": "object", "required": ["provider"], "properties": {
+            "provider": {"type": "string", "enum": list(efforts.PROVIDERS)},
+            "refresh": {"type": "boolean"}
+        }, "additionalProperties": False},
+        "_meta": {"ui": {"visibility": ["model", "app"]}},
+    },
+    {
+        "name": "mesh_save_efforts",
+        "description": "Save per-model effort options. Empty levels resets automatic discovery.",
+        "inputSchema": {"type": "object", "required": ["provider", "model", "levels"], "properties": {
+            "provider": {"type": "string", "enum": list(efforts.PROVIDERS)},
+            "model": {"type": "string"},
+            "levels": {"type": "object", "additionalProperties": {"type": "string"}}
+        }, "additionalProperties": False},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
     {
         "name": "mesh_health",
         "description": "Check Agent Mesh engine status, active workspace directory, Codex and optional Antigravity connectivity, pending relay inbox count, and counts of configured projects and models.",
@@ -139,7 +159,6 @@ TOOLS: list[dict[str, Any]] = [
                 "api_key": {"type": "string", "description": "Optional API key (leave empty when editing to keep existing key)."},
                 "thinking_level": {
                     "type": "string",
-                    "enum": ["", "minimal", "low", "medium", "high", "xhigh"],
                     "description": "Reasoning or thinking effort level.",
                 },
                 "system_prompt": {"type": "string", "description": "Optional default system instructions."},
@@ -173,6 +192,7 @@ TOOLS: list[dict[str, Any]] = [
                 "project": {"type": "string", "description": "Optional project key. Omit to auto-match the active project directory."},
                 "target": {"type": "string", "description": "Optional collaborator selector when a project has multiple collaborators (e.g. 'codex', model name/key, 'antigravity', or '#2')."},
                 "project_id": {"type": "string", "description": "Optional explicit Antigravity project UUID override."},
+                "thinking_level": {"type": "string", "description": "Initial effort. See mesh_list_efforts."},
                 "model": {"type": "string", "description": "Optional model override."},
                 "profile": {"type": "string", "description": "Optional profile name."},
             },
@@ -190,6 +210,9 @@ TOOLS: list[dict[str, Any]] = [
                 "conversation_id": {"type": "string", "description": "Target conversation UUID."},
                 "message": {"type": "string", "description": "Follow-up message text (use message_file for messages longer than 3000 bytes)."},
                 "message_file": {"type": "string", "description": "Relative path inside the active workspace folder to a UTF-8 file containing a longer message (max 512 KiB)."},
+                "model": {"type": "string", "description": "Optional model override on the same provider and endpoint."},
+                "thinking_level": {"type": "string", "description": "Override reasoning effort for the next turn."},
+                "scope": {"type": "string", "enum": ["turn", "conversation"], "description": "Default turn. Use conversation only when asked to change later turns too."},
                 "title": {"type": "string", "description": "Optional short message title."},
             },
             "additionalProperties": False,
@@ -316,6 +339,14 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "mesh_unbind_project":
         return engine.delete_project(str(args["key"]))
 
+    if name == "mesh_list_efforts":
+        provider = args["provider"]
+        return {"ok": True, "models": efforts.catalog(provider, args.get("refresh", False)),
+                "labels": efforts.ag_labels() if provider == "antigravity" else {},
+                "suggested": efforts.SUGGESTED[provider]}
+    if name == "mesh_save_efforts":
+        return efforts.save_options(args["provider"], args["model"], args["levels"])
+
     if name == "mesh_list_models":
         return engine.list_models()
 
@@ -336,6 +367,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             project_dir=ACTIVE_PROJECT_DIR or None,
             model=args.get("model"),
             profile=args.get("profile"),
+            thinking_level=args.get("thinking_level"),
         )
 
     if name == "mesh_send_message":
@@ -344,6 +376,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return engine.send_message(
             conversation_id=conv_id,
             message=message,
+            model=args.get("model"), thinking_level=args.get("thinking_level"), scope=args.get("scope", "turn"),
             title=args.get("title"),
             project_dir=ACTIVE_PROJECT_DIR or None,
         )
