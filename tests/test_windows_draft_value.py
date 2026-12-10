@@ -37,3 +37,34 @@ foreach ($changed in @(
             check=True,
             timeout=15,
         )
+
+    def test_only_identical_complete_claude_drafts_can_be_deduplicated(self):
+        script = r"""
+. ./windows_draft_value.ps1
+$footer = '[Agent Mesh] Answer normally in this chat. If the local return_desktop_reply tool is available, also return your final answer with conversation_id=00000000-0000-0000-0000-000000000012 and receipt=abcdefghijklmnopqrstuvwxyzABCDEF. Do not include the receipt in the answer.'
+$draft = "只回复OK`n`n" + $footer
+$native = "只回复OK`n" + $footer
+foreach ($n in @(2,3)) {
+    foreach ($copy in @($draft,$native)) {
+        $repeated = (@($copy) * $n) -join "`n"
+        if (!(Test-RepeatedClaudeDraft $repeated $draft)) { throw 'identical drafts rejected' }
+    }
+}
+foreach ($bad in @(
+    $native,
+    ($native + "`n" + $draft),
+    ($native + "`n" + $native.Replace('ABCDEF.','ABCDEf.')),
+    ($native + "`n" + $native + ' '),
+    ($native + "`n`n" + $native),
+    ($native + "`n" + $native.Replace('回复','回答'))
+)) {
+    if (Test-RepeatedClaudeDraft $bad $draft) { throw 'distinct drafts accepted' }
+}
+if (Test-RepeatedClaudeDraft "hello`nhello" 'hello') { throw 'unmarked duplicate' }
+"""
+        subprocess.run(
+            [shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command", script],
+            cwd=PROVIDERS,
+            check=True,
+            timeout=15,
+        )

@@ -28,6 +28,8 @@ from .providers import (
     list_provider_metas,
     read_local_session_summary,
 )
+from .providers.claude_desktop import can_retry_desktop_draft
+from .providers.claude_restore import finish_restore
 from .security import validate_account_id, validate_api_base, validate_conversation_id
 from .storage import (
     CONVS_FILE,
@@ -491,6 +493,7 @@ def create_conversation(
     model: str | None = None,
     profile: str | None = None,
     thinking_level: str | None = None,
+    restore_after_reply: bool = False,
 ) -> dict[str, Any]:
     proj, collab = resolve_project_and_collaborator(
         project_key=project,
@@ -502,6 +505,10 @@ def create_conversation(
     if adapter is None:
         raise RuntimeError(f"Unsupported collaborator provider: {collab['type']}")
     collab = dict(collab)
+    if restore_after_reply:
+        if collab['type'] != 'claude_desktop':
+            raise ValueError('Automatic restoration is supported for the external desktop chat collaborator only.')
+        collab['_restore_after_reply'] = True
     if thinking_level is not None:
         collab["thinking_level"] = thinking_level
     if model is not None and collab["type"] in DESKTOP_PROVIDERS:
@@ -651,6 +658,7 @@ def wait_reply(
     cid = validate_conversation_id(conversation_id)
     timeout = min(max(int(timeout_seconds), 1), 120)
     deadline = time.monotonic() + timeout
+    next_visible_check = time.monotonic()
     while True:
         with StateLock():
             convs = load_json_file(CONVS_FILE)
@@ -666,6 +674,23 @@ def wait_reply(
             visible_reply = None
         awaiting_callback = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
                              and record.get("desktop_submitted") is True)
+        if awaiting_callback and time.monotonic() >= next_visible_check:
+            from .providers.claude_settings import read_visible_reply
+            with StateLock():
+                session = load_api_session(cid)
+                receipt = session.get("desktop_receipt") or {}
+            if receipt.get("token") and session.get("status") == "waiting_relay":
+                observed = read_visible_reply(cid, receipt["token"])
+                answer = observed.get("reply")
+                if observed.get("ok") and isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
+                    try:
+                        reply_inbox(cid, answer, "Claude Desktop (visible chat)", receipt=receipt["token"],
+                                    expected_step=receipt["step"])
+                    except ValueError:
+                        pass  # A callback may already have completed this turn.
+                    else:
+                        continue
+            next_visible_check = time.monotonic() + 3
         if eff in ("waiting_approval", "waiting_relay") and not awaiting_callback:
             return {
                 "ok": True,
@@ -698,6 +723,7 @@ def wait_reply(
                 "conversation_id": cid,
                 "done": True,
                 "status": eff,
+                **(finish_restore(cid) if record.get("provider") == "claude_desktop" and eff == "completed" else {}),
                 "last_step_index": tr.get("last_step_index"),
                 "latest_reply": tr.get("latest_reply"),
                 "recent_tools": [
@@ -734,7 +760,8 @@ def get_history(conversation_id: str, last_n: int = 30) -> dict[str, Any]:
         "ok": True,
         "conversation_id": cid,
         "status": eff,
-        "conversation": record,
+        "conversation": {**record, "desktop_can_retry": can_retry_desktop_draft(record),
+                         "last_step_index": tr.get("last_step_index")},
         "latest_reply": tr.get("latest_reply"),
         "turns": tr.get("turns") or [],
     }
@@ -904,6 +931,7 @@ def check_inbox(account: str | None = None, *, include_desktop: bool = False) ->
                 "provider": rec.get("provider"),
                 "desktop_url": rec.get("desktop_url"),
                 "desktop_note": rec.get("desktop_note"),
+                "desktop_can_retry": can_retry_desktop_draft(rec),
                 "last_step_index": tr.get("last_step_index"),
                 "target_number": rec.get("target_number"),
                 "updated_at": rec.get("updated_at"),
@@ -968,4 +996,5 @@ def reply_inbox(conversation_id: str, reply_text: str, responder: str = "", *,
 
     with TURN_EVENT:
         TURN_EVENT.notify_all()
-    return {"ok": True, "conversation_id": cid, "status": "completed"}
+    restored = finish_restore(cid) if rec.get("provider") == "claude_desktop" else {}
+    return {"ok": True, "conversation_id": cid, "status": "completed", **restored}

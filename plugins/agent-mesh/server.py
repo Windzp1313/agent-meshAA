@@ -182,7 +182,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mesh_create_conversation",
-        "description": "Start a conversation with a project collaborator. Desktop targets can open an app and may require confirmation. Check delivery status before reporting success. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
+        "description": "Start a conversation with a project collaborator. Desktop targets can open an app and may require confirmation. If sent, call mesh_wait_reply for the actual answer. If the original draft was verified unsent, retry with mesh_retry_desktop_draft instead of creating another conversation. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -193,6 +193,7 @@ TOOLS: list[dict[str, Any]] = [
                 "target": {"type": "string", "description": "Optional collaborator selector when a project has multiple collaborators (e.g. 'codex', model name/key, 'antigravity', or '#2')."},
                 "project_id": {"type": "string", "description": "Optional explicit Antigravity project UUID override."},
                 "thinking_level": {"type": "string", "description": "Initial effort. See mesh_list_efforts."},
+                "restore_after_reply": {"type": "boolean", "description": "For the external desktop chat collaborator, restore its project model and effort in the same chat after the reply. Set when the user asks to restore defaults."},
                 "model": {"type": "string", "description": "Optional model override."},
                 "profile": {"type": "string", "description": "Optional profile name."},
             },
@@ -284,6 +285,14 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "required": ["conversation_id", "url"], "additionalProperties": False,
                         "properties": {"conversation_id": {"type": "string"}, "url": {"type": "string"}}},
         "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "mesh_retry_desktop_draft",
+        "description": "Retry one pending desktop relay draft in its visible composer. Requires auto-send. Never opens a chat or repeats an uncertain submission.",
+        "inputSchema": {"type": "object", "required": ["conversation_id"], "additionalProperties": False,
+                        "properties": {"conversation_id": {"type": "string"},
+                                       "expected_step": {"type": "integer", "minimum": 0},
+                                       "restore_after_reply": {"type": "boolean", "description": "Restore project model and effort after the reply."}}},
     },
     {
         "name": "mesh_open_desktop_chat",
@@ -399,6 +408,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             model=args.get("model"),
             profile=args.get("profile"),
             thinking_level=args.get("thinking_level"),
+            restore_after_reply=args.get("restore_after_reply") is True,
         )
 
     if name == "mesh_send_message":
@@ -442,6 +452,11 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "mesh_bind_desktop_chat":
         return engine.desktop_chat_action(args["conversation_id"], str(args["url"]))
+    if name == "mesh_retry_desktop_draft":
+        from mesh_core.providers.claude_desktop import retry_desktop_draft
+
+        return retry_desktop_draft(args["conversation_id"], args.get("restore_after_reply") is True,
+                                   args.get("expected_step"))
     if name == "mesh_open_desktop_chat":
         return engine.desktop_chat_action(args["conversation_id"])
     if name == "mesh_panel_inbox":

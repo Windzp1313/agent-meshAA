@@ -105,6 +105,7 @@ if ($job.codex_settings -and $job.app -ceq 'codex') { . (Join-Path $PSScriptRoot
 $filled = $false
 while ([DateTime]::UtcNow -lt $deadline) {
     $found = @()
+    $matchingDrafts = 0
     $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Children',$any)
     if ($job.anchor) {
         $eligible = @(
@@ -132,6 +133,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
         foreach ($edit in $win.FindAll('Descendants',$editCondition)) {
             if ($job.anchor -and !(Test-ChatAnchor $edit)) { continue }
             if (!(Matches-Draft $edit)) { continue }
+            $matchingDrafts++
+            if ($job.app -ceq 'claude' -and $matchingDrafts -gt 1) { exit 1 }
             $group = $edit
             for ($depth = 0; $depth -lt 6; $depth++) {
                 $group = $tree.GetParent($group)

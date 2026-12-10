@@ -66,6 +66,22 @@ with (patch("mesh_core.providers.claude_desktop._launch"),
     engine.reply_inbox(cid,"manual reply",panel=True,expected_step=2)
     assert callback(cid, two, "late")["result"]["isError"]
     assert [t["content"] for t in load_api_session(cid)["turns"]] == ["first","fixture reply","second","manual reply"]
+
+    # Simulate a native Send already confirmed, with the callback unavailable.
+    third = engine.create_conversation("third", project="fixture", target="fable")
+    cid = third["conversation_id"]
+    from mesh_core.storage import CONVS_FILE, StateLock, load_json_file, save_json_file
+    token = receipt(cid, "third")
+    with StateLock():
+        records = load_json_file(CONVS_FILE)
+        records[cid]["desktop_submitted"] = True
+        save_json_file(CONVS_FILE, records)
+    with patch("mesh_core.providers.claude_settings.read_visible_reply",
+               return_value={"ok": True, "reply": "verified desktop text"}) as reader:
+        assert engine.wait_reply(cid,2)["latest_reply"] == "verified desktop text"
+        reader.assert_called_once_with(cid, token)
+    assert callback(cid, token, "late")["result"]["isError"]
+    assert len(load_api_session(cid)["turns"]) == 2
 """
 
 

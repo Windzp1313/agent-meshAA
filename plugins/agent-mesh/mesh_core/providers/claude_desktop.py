@@ -27,6 +27,7 @@ from ..storage import (
     utc_now,
 )
 from .base import ProviderAdapter, ProviderMeta
+from .claude_restore import prepare_restore, request_project_restore
 from .claude_settings import apply_settings
 from .desktop_composer import fill_claude_followup, submit_visible_draft
 from .desktop_receipt import with_reply_request
@@ -72,7 +73,7 @@ def _launch(link: str) -> None:
 
 
 def open_desktop_chat(
-    rec: dict[str, Any], *, _dispatch: bool = False
+    rec: dict[str, Any], *, _dispatch: bool = False, _visible_retry: bool = False
 ) -> dict[str, Any]:
     """Opening again never triggers submission. Only a configured dispatch may send."""
     if rec.get("provider") != "claude_desktop":
@@ -94,7 +95,11 @@ def open_desktop_chat(
     if not _dispatch and prompt:
         result["desktop_draft"] = prompt
     bound = rec.get("desktop_url")
-    if bound:
+    if _visible_retry:
+        link = None
+        result["prefilled"] = True  # The picker must verify the complete visible draft.
+        instruction = "仅重试当前可见的原草稿。"
+    elif bound:
         link = _chat_link(bound)
         instruction = "已请求打开原聊天。如有待发送消息，请从插件复制完整草稿，在客户端粘贴并发送。"
     elif _dispatch and pending and len(turns) > 1:
@@ -132,7 +137,7 @@ def open_desktop_chat(
         }
     result["desktop_opened"] = bool(link)
     if _dispatch and pending:
-        if len(turns) > 1:
+        if len(turns) > 1 and not _visible_retry:
             # Fill the uniquely identified original chat first, without sending.
             # Both the picker and the send guard must later match this exact draft.
             action = fill_claude_followup(prompt, f"conversation_id={cid} and receipt=", False, "")
@@ -154,10 +159,22 @@ def open_desktop_chat(
                               desktop_selected_settings=selected)
                 instruction = f"已在 Claude Desktop 选择 {selected_model} {selected_effort}。"
             if rec.get("desktop_auto_send") is True:
+                prepare_restore(cid, selected, choice["previous"])
                 with StateLock():
+                    records = load_json_file(CONVS_FILE)
+                    item = records.get(cid, {})
                     current = load_api_session(cid)
-                    still_pending = (current.get("status") == "waiting_relay"
+                    phase = "retry_preparing" if _visible_retry else "preparing"
+                    still_pending = (item.get("desktop_delivery_phase") == phase
+                                     and item.get("status") == "waiting_relay"
+                                     and item.get("desktop_auto_send") is True
+                                     and item.get("desktop_submitted") is False
+                                     and current.get("status") == "waiting_relay"
                                      and current.get("turns") == turns)
+                    if still_pending:
+                        # A timeout or a crash after this point must never enable a second send.
+                        item["desktop_delivery_phase"] = "invoking"
+                        save_json_file(CONVS_FILE, records)
                 if still_pending and submit_visible_draft("claude", prompt, expected_model=selected_model,
                                                           expected_effort=selected_effort):
                     result["sent"] = True
@@ -168,6 +185,66 @@ def open_desktop_chat(
                 instruction += " 请在客户端确认并发送。"
     result["instruction"] = instruction
     return result
+
+
+def _finish_delivery(cid, step_count, handoff):
+    with StateLock():
+        records = load_json_file(CONVS_FILE)
+        rec = records.get(cid, {})
+        phase = rec.get("desktop_delivery_phase")
+        if (rec.get("status") != "waiting_relay" or rec.get("step_count") != step_count
+                or phase not in {"preparing", "retry_preparing", "invoking"}):
+            return
+        if handoff["sent"]:
+            phase = "submitted"
+        elif phase == "invoking":
+            phase = "uncertain"
+        else:
+            phase = "ready"
+        rec.update(desktop_delivery_phase=phase, desktop_submitted=bool(handoff["sent"]),
+                   desktop_note=handoff.get("instruction", ""))
+        save_json_file(CONVS_FILE, records)
+
+
+def can_retry_desktop_draft(rec):
+    phase = rec.get("desktop_delivery_phase")
+    # Older picker failures returned before the Send helper was called.
+    legacy_picker_failure = phase is None and str(rec.get("desktop_note", "")).startswith("草稿尚未发送。")
+    return (rec.get("provider") == "claude_desktop" and rec.get("status") == "waiting_relay"
+            and rec.get("desktop_auto_send") is True and rec.get("desktop_submitted") is False
+            and (phase == "ready" or legacy_picker_failure))
+
+
+def retry_desktop_draft(conversation_id: str, restore_after_reply: bool = False,
+                        expected_step: int | None = None) -> dict[str, Any]:
+    cid = validate_conversation_id(conversation_id)
+    with StateLock():
+        records = load_json_file(CONVS_FILE)
+        rec = records.get(cid, {})
+        session = load_api_session(cid)
+        turns = session.get("turns") or []
+        if (rec.get("provider") != "claude_desktop" or rec.get("status") != "waiting_relay"
+                or session.get("status") != "waiting_relay" or not turns
+                or turns[-1].get("role") != "user" or len(turns) != rec.get("step_count")):
+            raise ValueError("这条 Claude Desktop 会话没有可重试的待发草稿。")
+        if rec.get("desktop_auto_send") is not True:
+            raise ValueError("此会话未开启自动发送。")
+        if expected_step is not None and expected_step != len(turns) - 1:
+            raise ValueError("待发草稿已改变，请刷新后核对。")
+        if not can_retry_desktop_draft(rec):
+            raise ValueError("无法确认可以重试。请核对原聊天，避免重复发送。")
+        rec["desktop_delivery_phase"] = "retry_preparing"
+        save_json_file(CONVS_FILE, records)
+    try:
+        if restore_after_reply:
+            request_project_restore(cid)
+        handoff = open_desktop_chat(rec, _dispatch=True, _visible_retry=True)
+    except Exception:
+        # Mark a failure after invocation as uncertain even when the helper raised.
+        _finish_delivery(cid, len(turns), {"sent": False, "instruction": "重试中断，请检查原聊天。"})
+        raise
+    _finish_delivery(cid, len(turns), handoff)
+    return {**handoff, "conversation_id": cid}
 
 
 def _queue(
@@ -205,6 +282,7 @@ def _queue(
             last_prompt=prompt[:500],
             fully_idle=False,
             desktop_submitted=False,
+            desktop_delivery_phase="preparing",
             step_count=len(turns),
         )
         convs[cid] = item
@@ -212,13 +290,14 @@ def _queue(
         save_json_file(CONVS_FILE, convs)
     with TURN_EVENT:
         TURN_EVENT.notify_all()
-    handoff = open_desktop_chat(item, _dispatch=True)
-    with StateLock():
-        convs = load_json_file(CONVS_FILE)
-        current = convs.get(cid, {})
-        if current.get("status") == "waiting_relay" and current.get("step_count") == len(turns):
-            current.update(desktop_submitted=bool(handoff["sent"]), desktop_note=handoff.get("instruction", ""))
-            save_json_file(CONVS_FILE, convs)
+    try:
+        if new and rec.get("_restore_after_reply"):
+            request_project_restore(cid)
+        handoff = open_desktop_chat(item, _dispatch=True)
+    except Exception:
+        _finish_delivery(cid, len(turns), {"sent": False, "instruction": "发送流程中断，请检查原聊天。"})
+        raise
+    _finish_delivery(cid, len(turns), handoff)
     return {
         **handoff,
         "ok": True,
@@ -266,6 +345,7 @@ class ClaudeDesktopAdapter(ProviderAdapter):
                 "model": model or collab.get("model") or "",
                 "thinking_level": collab.get("thinking_level") or "",
                 "desktop_auto_send": collab.get("desktop_auto_send") is True,
+                "_restore_after_reply": bool(collab.get("_restore_after_reply")),
                 "title": title or collab["label"],
                 "created_at": utc_now(),
                 "latest_reply_preview": "",

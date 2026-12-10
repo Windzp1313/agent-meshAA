@@ -57,3 +57,21 @@ def desktop_catalog(refresh=False) -> dict:
 def apply_settings(prompt, model, effort, require_previous=False):
     return _picker(action="apply", prompt=prompt, model=model or "", level=effort or "",
                    require_previous=bool(require_previous))
+
+
+def restore_settings(conversation_id, receipt, selected, defaults):
+    """Restore only in the visible, empty composer of the identified sent turn."""
+    return _picker(
+        action="restore",
+        cid=conversation_id,
+        receipt=receipt,
+        expected_model=selected.get("model") or "",
+        expected_level=selected.get("thinking_level") or "",
+        model=defaults.get("model") or "",
+        level=defaults.get("thinking_level") or "",
+    )
+
+
+def read_visible_reply(conversation_id, receipt):
+    """Read only a completed plain-text response to the identified visible user turn."""
+    return _picker(action="read_reply", cid=conversation_id, receipt=receipt)

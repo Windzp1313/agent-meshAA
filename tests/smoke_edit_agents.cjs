@@ -32,6 +32,7 @@ async function main() {
         {type:"claude_instance", id:"saved-instance", account_id:"in2", account_number:2, label:"#2", model:"opus", thinking_level:"max", workspace_path:"/work", has_code_access:true},
       ];
       window.desktopScans = [];
+      window.retryCalls = [];
       const projects = {test: {display_name:"Test", workspace_path:"/work", collaborators,
         controller:{account_id:"controller-offline", account_number:1, label:"Controller"}}};
       window.addEventListener("message", ({source, data:m}) => {
@@ -40,6 +41,15 @@ async function main() {
         if (m.method === "ui/initialize") r = {locale: "zh-CN"};
         if (m.method === "tools/call") {
           const {name, arguments:a} = m.params;
+          if (name === "mesh_panel_inbox") {
+            r = {pending: [{conversation_id:"draft-1", provider:"claude_desktop", title:"Pending",
+              desktop_can_retry: window.retryCalls.length === 0, last_step_index:2},
+              {conversation_id:"draft-2", provider:"claude_desktop", title:"Already submitted", desktop_can_retry:false}]};
+          }
+          if (name === "mesh_retry_desktop_draft") {
+            window.retryCalls.push(a);
+            r = {sent:true, instruction:"已发送"};
+          }
           if (name === "mesh_list_projects") r = {projects};
           if (name === "mesh_list_models") r = {models: {f:{name:"Fable", model_id:"fable", thinking_level:"max"}}};
           if (name === "mesh_list_efforts") {
@@ -143,6 +153,16 @@ async function main() {
     assert.equal(saved[5].model, "claude-fable-5-2");
     assert.equal(saved[5].thinking_level, "high");
     assert.equal(await host.evaluate(() => window.saved.controller.account_id), "controller-offline");
+    await click("open-inbox-btn");
+    const retry = page.getByRole("button", {name:"重试发送原草稿"});
+    await retry.waitFor();
+    assert.equal(await retry.count(), 1);
+    assert.deepEqual(await host.evaluate(() => window.retryCalls), []);
+    await page.getByLabel("回复后恢复项目默认模型及思考等级").check();
+    await retry.click();
+    await retry.waitFor({state:"detached"});
+    assert.deepEqual(await host.evaluate(() => window.retryCalls),
+      [{conversation_id:"draft-1", restore_after_reply:true, expected_step:2}]);
     assert.deepEqual(errors, []);
     console.log("Browser passed: literal efforts, edit/cancel, desktop model/effort detection, manual entry and no automatic desktop scan.");
   } finally {

@@ -34,6 +34,24 @@ export function desktopActions(conv, refresh) {
     await notify(result.instruction || result.note || (zh ? "请在客户端核对聊天和发送状态。" : "Check the chat and its delivery status in the desktop app."));
   }));
   actions.appendChild(open);
+  if (conv.provider === "claude_desktop" && conv.desktop_can_retry === true) {
+    const restore = el("input", {type: "checkbox"});
+    const label = el("label");
+    label.append(restore, zh ? " 回复后恢复项目默认模型及思考等级" : " Restore project model and effort after reply");
+    const retry = el("button", {type: "button", className: "primary sm"},
+      zh ? "重试发送原草稿" : "Retry sending original draft");
+    retry.addEventListener("click", () => withBusy(retry, async () => {
+      const args = {conversation_id: conv.conversation_id, restore_after_reply: restore.checked};
+      if (Number.isInteger(conv.last_step_index)) args.expected_step = conv.last_step_index;
+      try {
+        const result = await callTool("mesh_retry_desktop_draft", args);
+        await notify(result.instruction || (zh ? "请查看原聊天的发送状态。" : "Check delivery in the original chat."));
+      } finally {
+        await refresh();
+      }
+    }));
+    actions.append(label, retry);
+  }
   if (!bound) {
     const field = el("input", {type: "text", placeholder: name === "Claude Desktop" ? "https://claude.ai/chat/…" : "codex://threads/…",
       "aria-label": zh ? "客户端聊天链接或会话 ID" : "Desktop chat link or ID"});

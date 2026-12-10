@@ -44,6 +44,8 @@ class ClaudeDesktopTests(unittest.TestCase):
                 ),
             )
         )
+        self.prepare_restore = stack.enter_context(patch.object(self.d, "prepare_restore"))
+        self.request_restore = stack.enter_context(patch.object(self.d, "request_project_restore"))
         self.launch = stack.enter_context(patch.object(self.d, "_launch"))
         self.submit = stack.enter_context(
             patch.object(self.d, "submit_visible_draft", return_value=False)
@@ -216,6 +218,61 @@ class ClaudeDesktopTests(unittest.TestCase):
         self.assertTrue(turn["desktop_settings_applied"])
         self.assertEqual(self.stored(rec["conversation_id"])["model"], "fable")
         self.assertEqual(self.stored(rec["conversation_id"])["thinking_level"], "max")
+
+    def test_retry_existing_draft_reuses_turn_and_never_opens_another_chat(self):
+        success = self.select.side_effect
+        self.select.side_effect = lambda *args: {"ok": False, "error": "picker unavailable"}
+        result = self.start("one", model="opus", thinking_level="low", desktop_auto_send=True)
+        cid = result["conversation_id"]
+        self.assertEqual(self.stored(cid)["desktop_delivery_phase"], "ready")
+        self.launch.reset_mock()
+        self.select.side_effect = success
+        self.submit.return_value = True
+        handoff = self.d.retry_desktop_draft(cid, restore_after_reply=True)
+        self.assertTrue(handoff["sent"])
+        self.assertEqual(self.stored(cid)["desktop_delivery_phase"], "submitted")
+        self.assertEqual(len(self.d.load_api_session(cid)["turns"]), 1)
+        self.launch.assert_not_called()
+        self.fill.assert_not_called()
+        self.request_restore.assert_called_once_with(cid)
+        self.submit.assert_called_once_with("claude", "one [test return receipt]",
+                                           expected_model="opus", expected_effort="low")
+        with self.assertRaises(ValueError):
+            self.d.retry_desktop_draft(cid)
+        self.assertEqual(self.submit.call_count, 1)
+
+    def test_retry_rejects_in_progress_uncertain_or_review_only(self):
+        def contend(*args, **kwargs):
+            cid = next(iter(self.d.load_json_file(self.d.CONVS_FILE)))
+            self.assertEqual(self.stored(cid)["desktop_delivery_phase"], "invoking")
+            with self.assertRaises(ValueError):
+                self.d.retry_desktop_draft(cid)
+            return False
+
+        self.submit.side_effect = contend
+        result = self.start("one", desktop_auto_send=True)
+        cid = result["conversation_id"]
+        self.assertEqual(self.stored(cid)["desktop_delivery_phase"], "uncertain")
+        with self.assertRaises(ValueError):
+            self.d.retry_desktop_draft(cid)
+        review = self.start("review", desktop_auto_send=False)
+        with self.assertRaisesRegex(ValueError, "未开启"):
+            self.d.retry_desktop_draft(review["conversation_id"])
+        self.submit.assert_called_once()
+
+    def test_legacy_retry_requires_evidence_the_send_step_was_never_reached(self):
+        cid = self.start("old", model="opus", desktop_auto_send=True)["conversation_id"]
+        rec = self.stored(cid)
+        rec.pop("desktop_delivery_phase")
+        self.d.save_json_file(self.d.CONVS_FILE, {cid: rec})
+        with self.assertRaises(ValueError):
+            self.d.retry_desktop_draft(cid)
+        rec["desktop_note"] = "草稿尚未发送。未找到唯一匹配的 Claude 草稿或模型选择器。"
+        self.d.save_json_file(self.d.CONVS_FILE, {cid: rec})
+        self.submit.reset_mock()
+        self.submit.return_value = True
+        self.assertTrue(self.d.retry_desktop_draft(cid)["sent"])
+        self.submit.assert_called_once()
 
     def test_unavailable_effort_keeps_draft(self):
         self.select.side_effect = lambda *args: {"ok": False, "error": "No such option"}
