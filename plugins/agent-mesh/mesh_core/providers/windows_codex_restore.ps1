@@ -73,6 +73,7 @@ try {
     if (!$locked) { throw 'busy' }
     $matches=@(foreach ($win in $u::RootElement.FindAll('Children',$any)) {
         if (!(Is-AppWindow $win)) { continue }
+        Assert-CxNoAccessDialog $win
         foreach ($edit in $win.FindAll('Descendants',$editCondition)) {
             if ((Matches-Draft $edit) -and (Test-ChatAnchor $edit)) {
                 [pscustomobject]@{Window=$win; Editor=$edit; Group=(Find-ChatPane $edit)}
@@ -81,7 +82,7 @@ try {
     })
     if ($matches.Count -ne 1) { throw 'no unique current target' }
     $target=$matches[0]
-    $current=Get-CxSelection $target.Group
+    $current=Get-CxSelection $target.Group $target.Window
     if (!(Test-Selection $current $job.defaults)) {
         if (!(Test-Selection $current $job.expected)) {
             [Console]::WriteLine('{"ok":false,"reason":"changed"}'); exit 0
@@ -89,11 +90,15 @@ try {
         Set-CxSelection $target $job.defaults.model $job.defaults.thinking_level
     }
     Confirm-CxChat $target
-    $current=Get-CxSelection $target.Group
+    $current=Get-CxSelection $target.Group $target.Window
     if (!(Test-Selection $current $job.defaults)) { throw 'unverified' }
     [Console]::WriteLine((@{ok=$true; selected=@{model=$current.Model; thinking_level=$current.Level}} | ConvertTo-Json -Compress))
 } catch {
-    [Console]::WriteLine('{"ok":false}')
+    if ($_.Exception.Message -ceq 'cx_access_confirmation' -or ($target -and (Test-CxAccessDialog $target.Window))) {
+        [Console]::WriteLine('{"ok":false,"reason":"access_confirmation"}')
+    } else {
+        [Console]::WriteLine('{"ok":false}')
+    }
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

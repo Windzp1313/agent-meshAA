@@ -1,5 +1,6 @@
-function Read-Picker {
-    $name = (Target).button.Current.Name
+function Read-Picker($verifiedTarget=$null) {
+    if ($null -eq $verifiedTarget) { $verifiedTarget = Target }
+    $name = $verifiedTarget.button.Current.Name
     if ($name -notmatch "^Model: (?<model>[\w.:/@+-]+)(?: (?<level>$efforts))?$") { throw '无法核实客户端显示的模型名称和等级。' }
     @{model=$Matches.model; thinking_level=(Level ([string]$Matches.level))}
 }

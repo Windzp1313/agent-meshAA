@@ -13,6 +13,17 @@ function Get-CxElements($root,$type) {
     $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,$type)
     $root.FindAll('Descendants',$condition) | Where-Object { !$_.Current.IsOffscreen }
 }
+function Test-CxAccessDialog($window) {
+    if (!$window) { return $false }
+    foreach ($dialog in (Get-CxElements $window ([System.Windows.Automation.ControlType]::Window))) {
+        if ($dialog.Current.ClassName -cmatch '(?:^| )codex-dialog(?: |$)' -and
+            $dialog.Current.Name -match 'Ultra' -and $dialog.Current.Name -match '完整访问权限|完整存取權限|完整存取權|full access') { return $true }
+    }
+    return $false
+}
+function Assert-CxNoAccessDialog($window) {
+    if (Test-CxAccessDialog $window) { throw 'cx_access_confirmation' }
+}
 function Get-CxKey([string]$text) { return ($text -replace '[-\s]+','').ToLowerInvariant() }
 function Get-CxModel([string]$label) {
     $key=Get-CxKey $label
@@ -39,10 +50,11 @@ function Find-CxSelection($group) {
     if ($found.Count -gt 1) { throw 'Ambiguous Codex model and effort.' }
     if ($found.Count -eq 1) { return $found[0] }
 }
-function Get-CxSelection($group) {
+function Get-CxSelection($group,$window) {
     # Electron can expose Send while the model selector is still disabled/loading.
     $until = if ($deadline) { $deadline } else { [DateTime]::UtcNow.AddSeconds(3) }
     do {
+        Assert-CxNoAccessDialog $window
         $selection = Find-CxSelection $group
         if ($selection) { return $selection }
         Start-Sleep -Milliseconds 120
@@ -50,12 +62,13 @@ function Get-CxSelection($group) {
     throw 'Codex model selector did not become ready.'
 }
 function Confirm-CxChat($match) {
+    Assert-CxNoAccessDialog $match.Window
     if (!(Is-AppWindow $match.Window) -or !(Matches-Draft $match.Editor) -or
         ($job.anchor -and !(Test-ChatAnchor $match.Editor))) { throw 'Desktop chat changed.' }
 }
 function Get-CxMenu($match) {
     Confirm-CxChat $match
-    $selection=Get-CxSelection $match.Group
+    $selection=Get-CxSelection $match.Group $match.Window
     if ($selection.Expand.Current.ExpandCollapseState -eq 'Collapsed') { $selection.Expand.Expand() }
     for ($i=0;$i -lt 12;$i++) {
         $menus=@(Get-CxElements $match.Window $cxMenu | Where-Object { $_.Current.Name -ceq $selection.Button.Current.Name })
@@ -143,20 +156,20 @@ function Send-CxArrow($match,$item,[int]$key) {
 }
 function Set-CxSelection($match,$model,$level) {
     Confirm-CxChat $match
-    $initial=Get-CxSelection $match.Group
+    $initial=Get-CxSelection $match.Group $match.Window
     if (!$model) { $model=$initial.Model }
     if ($initial.Model -cne $model -or ($level -and $initial.Level -cne $level)) { Request-CxForeground $match }
     if ($initial.Model -cne $model) {
         Select-CxModel $match $model
         for ($i=0;$i -lt 14;$i++) {
             Start-Sleep -Milliseconds 80
-            if ((Get-CxSelection $match.Group).Model -ceq $model) { break }
+            if ((Get-CxSelection $match.Group $match.Window).Model -ceq $model) { break }
         }
     }
     $rank=@('none','minimal','low','medium','high','xhigh','max','ultra','persistent')
     for ($step=0;$step -lt $rank.Count;$step++) {
         Confirm-CxChat $match
-        $s=Get-CxSelection $match.Group
+        $s=Get-CxSelection $match.Group $match.Window
         if ($s.Model -cne $model) { throw 'Model did not match.' }
         if (!$level -or $s.Level -ceq $level) { break }
         if ($level -cnotin $rank) { throw 'Unknown native effort label.' }
@@ -167,12 +180,12 @@ function Set-CxSelection($match,$model,$level) {
         Send-CxArrow $match $control[0] $key
         for ($i=0;$i -lt 12;$i++) {
             Start-Sleep -Milliseconds 70
-            $next=Get-CxSelection $match.Group
+            $next=Get-CxSelection $match.Group $match.Window
             if ($next.Level -cne $s.Level -or $next.Model -cne $s.Model) { break }
         }
         if ($next.Level -ceq $s.Level) { throw 'Desktop did not confirm an effort change.' }
     }
-    $s=Get-CxSelection $match.Group
+    $s=Get-CxSelection $match.Group $match.Window
     if ($s.Model -cne $model -or ($level -and $s.Level -cne $level)) { throw 'Requested settings not confirmed.' }
     if ($s.Expand.Current.ExpandCollapseState -eq 'Expanded') { $s.Expand.Collapse() }
 }

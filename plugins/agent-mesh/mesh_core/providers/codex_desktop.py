@@ -350,6 +350,14 @@ def _sync_state(cid, marker, status, *, tid="", reply="", note="", delivery="", 
     return True
 
 
+def _history_poll_delay(*, submitted, elapsed, read_time):
+    if not submitted or elapsed >= 120:
+        return 3.0
+    # Short turns benefit from frequent reads. Back off for long or costly histories.
+    interval = 0.35 if elapsed < 30 else 1.0
+    return min(3.0, max(interval, 8 * read_time))
+
+
 def _watch(rec):
     cid, marker = rec["conversation_id"], rec["desktop_turn_marker"]
     key = (cid, marker)
@@ -363,8 +371,10 @@ def _watch(rec):
             with _History() as api:
                 tid = rec.get("codex_thread_id", "")
                 observed = False
-                deadline = time.monotonic() + 300
+                started = time.monotonic()
+                deadline = started + 300
                 while time.monotonic() < deadline:
+                    read_started = time.monotonic()
                     with StateLock():
                         current = load_json_file(CONVS_FILE).get(cid, {})
                     if current.get("desktop_turn_marker") != marker or current.get(
@@ -406,7 +416,10 @@ def _watch(rec):
                                     from .codex_restore import finish_restore
                                     finish_restore(cid)
                                 return
-                    time.sleep(3)
+                    now = time.monotonic()
+                    submitted = observed or current.get("desktop_delivery") in {"submitted", "queued"}
+                    time.sleep(_history_poll_delay(submitted=submitted, elapsed=now - started,
+                                                   read_time=now - read_started))
             _sync_state(
                 cid,
                 marker,
@@ -428,6 +441,7 @@ def _watch(rec):
 
 
 _PICKER_ERRORS = {
+    "access_confirmation": "Codex 正在等待你选择 Ultra 与完整访问权限的组合。请在原窗口自行处理确认。",
     "focus": "Windows 未将 Codex Desktop 切到前台。",
     "picker": "Codex 模型选择器没有确认请求的模型和等级。",
     "picker_not_ready": "Codex 模型选择器尚未就绪，或无法唯一识别。",

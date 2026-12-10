@@ -28,6 +28,7 @@ class CodexRestoreTests(unittest.TestCase):
         stack.enter_context(patch.object(m, "StateLock", contextlib.nullcontext))
         stack.enter_context(patch.object(m, "load_api_session", side_effect=lambda _: m.load_json_file(root / "session")))
         stack.enter_context(patch.object(m, "save_api_session", side_effect=lambda _, s: m.save_json_file(root / "session", s)))
+        self.restore_picker = m._restore_picker
         self.picker = stack.enter_context(patch.object(m, "_restore_picker", return_value={"ok": True}))
         m.save_json_file(m.CONVS_FILE, {CID: {
             "provider": "codex_desktop", "project_key": "project", "collaborator_id": "desktop",
@@ -77,3 +78,15 @@ class CodexRestoreTests(unittest.TestCase):
         self.assertEqual(m.finish_restore(CID), {})
         self.assertEqual(m.finish_restore(CID, retry=True)["desktop_restore_status"], "unverified")
         self.picker.assert_not_called()
+
+    def test_restore_reports_permission_dialog_without_claiming_success(self):
+        from types import SimpleNamespace
+        from mesh_core.providers import codex_restore as m
+        with (patch.object(m, "os", SimpleNamespace(name="nt")), patch.object(m, "_pwsh", return_value="pwsh"),
+              patch.object(m, "codex_desktop_labels", return_value={}),
+              patch.object(m.subprocess, "run", return_value=SimpleNamespace(
+                  returncode=0, stdout='{"ok":false,"reason":"access_confirmation"}'))):
+            result = self.restore_picker(MARKER + "\nhello", {"marker": MARKER, "selected": DISPATCH, "defaults": PRIOR})
+        self.assertFalse(result["ok"])
+        self.assertIn("Ultra", result["note"])
+        self.assertIn("勿重发", result["note"])

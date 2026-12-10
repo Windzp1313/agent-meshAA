@@ -822,7 +822,7 @@ def wait_reply(
             native_status = _observe_code_turn(cid, record)
             if native_status in ("completed", "changed"):
                 continue
-            next_visible_check = time.monotonic() + 0.5
+            next_visible_check = time.monotonic() + (0.35 if time.monotonic() - started < 15 else 0.9)
         elif not code_pending and (awaiting_callback or native_chat_pending) and time.monotonic() >= next_visible_check:
             from .providers.claude_settings import read_visible_reply
             with StateLock():
@@ -924,8 +924,11 @@ def wait_reply(
                     tname for s in (tr.get("recent_steps") or [])[-5:] for tname in (s.get("tool_names") or [])
                 ],
             }
+        # Code history is a local file. Wake when the next read is due, instead of
+        # rounding a half-second read interval up to two 450ms waits.
+        interval = max(0, next_visible_check - time.monotonic()) if code_pending else 0.45
         with TURN_EVENT:
-            TURN_EVENT.wait(timeout=min(0.45, remaining))
+            TURN_EVENT.wait(timeout=min(interval, remaining))
 
 
 def get_history(conversation_id: str, last_n: int = 30) -> dict[str, Any]:

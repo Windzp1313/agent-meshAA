@@ -184,11 +184,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mesh_create_conversation",
-        "description": "Start a conversation with a project collaborator. Desktop targets can open an app and may require confirmation. If sent, call mesh_wait_reply for the actual answer. If the original draft was verified unsent, retry with mesh_retry_desktop_draft instead of creating another conversation. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
+        "description": "Start a conversation with a project collaborator. Desktop targets can open an app and may require confirmation. For a short native desktop question set wait_seconds=20 to collect its reply here. Call mesh_wait_reply only if still pending. If the original draft was verified unsent, retry with mesh_retry_desktop_draft instead of creating another conversation. Use 'target' to choose a specific collaborator when a project has multiple AI members.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {"type": "string", "description": "Concise task prompt (use prompt_file for prompts longer than 3000 bytes)."},
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Collect a confirmed native desktop reply in this call. Use 20 for short questions. Omit or use 0 for parallel dispatch."},
                 "prompt_file": {"type": "string", "description": "Relative path inside the active workspace folder to a UTF-8 file containing a longer prompt (max 512 KiB)."},
                 "title": {"type": "string", "description": "Short task conversation title."},
                 "project": {"type": "string", "description": "Optional project key. Omit to auto-match the active project directory."},
@@ -207,13 +208,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mesh_send_message",
-        "description": "Send a follow-up message to an existing conversation ID. Call mesh_wait_reply with after_step set to previous_step_index to wait for the new reply.",
+        "description": "Send a follow-up message to an existing conversation ID. For a short native desktop follow-up set wait_seconds=20. If still pending, call mesh_wait_reply with after_step=previous_step_index.",
         "inputSchema": {
             "type": "object",
             "required": ["conversation_id"],
             "properties": {
                 "conversation_id": {"type": "string", "description": "Target conversation UUID."},
                 "message": {"type": "string", "description": "Follow-up message text (use message_file for messages longer than 3000 bytes)."},
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Collect a confirmed native desktop reply in this call. Use 20 for short questions. Omit or use 0 for parallel dispatch."},
                 "message_file": {"type": "string", "description": "Relative path inside the active workspace folder to a UTF-8 file containing a longer message (max 512 KiB)."},
                 "model": {"type": "string", "description": "Optional model on the same provider. Desktop targets verify selections in the native composer."},
                 "thinking_level": {"type": "string", "description": "Override reasoning effort for the next turn."},
@@ -358,6 +360,36 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _desktop_wait_seconds(args):
+    seconds = args.get("wait_seconds", 0)
+    if type(seconds) is not int or not 0 <= seconds <= 25:
+        raise ValueError("wait_seconds must be an integer from 0 to 25.")
+    return seconds
+
+
+def _collect_desktop_reply(dispatch, seconds):
+    code_sent = (dispatch.get("provider") == "claude_desktop" and dispatch.get("desktop_mode") == "code"
+                 and dispatch.get("sent") is True)
+    codex_sent = (dispatch.get("provider") == "codex_desktop"
+                  and dispatch.get("desktop_delivery") in ("submitted", "queued"))
+    if not seconds or not (code_sent or codex_sent):
+        return dispatch
+    cid = dispatch["conversation_id"]
+    previous = dispatch["previous_step_index"]
+    try:
+        result = engine.wait_reply(cid, timeout_seconds=seconds, after_step=previous)
+    except Exception:
+        # A read error after dispatch must not invite a second send.
+        return {**dispatch, "done": False, "instruction": "已提交。请用原会话 ID 查询本轮回复，不要重发。"}
+    if result.get("done") and result.get("last_step_index", -1) > previous + 2:
+        return {**dispatch, "done": False, "should_poll": False,
+                "instruction": "会话已出现后续消息。请查看本轮的历史记录，不要重发。"}
+    output = {**dispatch, **result}
+    if result.get("done"):
+        output["instruction"] = "本轮已结束。请使用返回的状态、回复和设置恢复结果。"
+    return output
+
+
 def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "mesh_health":
         return engine.get_health(ACTIVE_PROJECT_DIR)
@@ -410,7 +442,8 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "mesh_create_conversation":
         prompt = resolve_text_input(args.get("prompt"), args.get("prompt_file"), "prompt")
-        return engine.create_conversation(
+        seconds = _desktop_wait_seconds(args)
+        result = engine.create_conversation(
             prompt=prompt,
             title=args.get("title"),
             project=args.get("project"),
@@ -423,11 +456,13 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             desktop_mode=args.get("desktop_mode"), desktop_reply_mode=args.get("desktop_reply_mode"),
             restore_after_reply=args.get("restore_after_reply"),
         )
+        return _collect_desktop_reply(result, seconds)
 
     if name == "mesh_send_message":
         conv_id = engine.validate_conversation_id(str(args["conversation_id"]))
         message = resolve_text_input(args.get("message"), args.get("message_file"), "message")
-        return engine.send_message(
+        seconds = _desktop_wait_seconds(args)
+        result = engine.send_message(
             conversation_id=conv_id,
             message=message,
             model=args.get("model"), thinking_level=args.get("thinking_level"), scope=args.get("scope", "turn"),
@@ -435,6 +470,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             title=args.get("title"),
             project_dir=ACTIVE_PROJECT_DIR or None,
         )
+        return _collect_desktop_reply(result, seconds)
 
     if name == "mesh_restore_desktop_defaults":
         return engine.restore_desktop_defaults(args["conversation_id"])

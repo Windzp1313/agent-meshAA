@@ -54,6 +54,9 @@ def _restore_picker(prompt, job):
                 result = json.loads(proc.stdout)
                 if isinstance(result, dict) and result.get("ok") is True and result.get("selected") == job["defaults"]:
                     return {"ok": True}
+                if isinstance(result, dict) and result.get("reason") == "access_confirmation":
+                    return {"ok": False, "note": "回复已收到。Codex 正在等待你选择 Ultra 与完整访问权限的组合。"
+                            "请在客户端自行处理确认，然后在原聊天重试恢复，勿重发消息。"}
                 if isinstance(result, dict) and result.get("reason") == "changed":
                     return {"ok": False, "note": "桌面当前选项已改变，已保留现有选择。"}
         except (OSError, ValueError, subprocess.SubprocessError):

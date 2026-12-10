@@ -88,6 +88,7 @@ class DesktopWaitFeedbackTests(unittest.TestCase):
         self.assertTrue(result["done"])
         self.assertEqual(result["latest_reply"], "A1")
         self.assertEqual(self.read.call_args.kwargs["session_id"], SID)
+        self.assertLess(clock[0] - 100, 0.5)  # The first scheduled recheck is not rounded to 900ms.
 
     def test_unsent_codex_draft_returns_action_instead_of_polling(self):
         self.pending(provider="codex_desktop", desktop_delivery="manual", desktop_auto_send=True,

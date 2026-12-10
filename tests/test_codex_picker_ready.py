@@ -12,6 +12,28 @@ PROVIDERS = Path(__file__).resolve().parents[1] / "plugins/agent-mesh/mesh_core/
 
 @unittest.skipUnless(shutil.which("pwsh") and os.name == "nt", "requires Windows UI Automation")
 class CodexPickerTests(unittest.TestCase):
+    def test_access_confirmation_stops_an_in_progress_model_change(self):
+        script = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+. ./windows_codex_picker.ps1
+$script:reads=0
+function Get-CxElements($root,$type) {
+    if ($type -ne [System.Windows.Automation.ControlType]::Window) { throw 'unexpected control' }
+    $script:reads++
+    if ($script:reads -ge 2) {
+        [pscustomobject]@{Current=@{ClassName='codex-dialog z-50'; Name='是否启用 Ultra 搭配完整访问权限？'}}
+    }
+}
+function Find-CxSelection($group) { }
+$deadline = [DateTime]::UtcNow.AddSeconds(2)
+try { Get-CxSelection 'group' 'window'; throw 'accepted a blocked picker' }
+catch { if ($_.Exception.Message -cne 'cx_access_confirmation' -or $reads -ne 2) { throw } }
+exit 0
+"""
+        subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command", script],
+                       cwd=PROVIDERS, check=True, timeout=8)
+
     def test_wait_for_model_on_exact_composer(self):
         script = r"""
 $ErrorActionPreference = 'Stop'

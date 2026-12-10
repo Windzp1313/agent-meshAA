@@ -1,5 +1,12 @@
 # Operate on a unique, already-prefilled UI Automation composer. No global input.
 $ErrorActionPreference = 'Stop'
+trap {
+    if ($_.Exception.Message -ceq 'cx_access_confirmation') {
+        [Console]::WriteLine('{"applied":false,"reason":"access_confirmation"}')
+        exit 0
+    }
+    break
+}
 $job = [Console]::In.ReadToEnd() | ConvertFrom-Json
 if ($job.app -notin @('codex','claude') -or [string]::IsNullOrEmpty($job.prompt)) { exit 1 }
 . (Join-Path $PSScriptRoot 'windows_draft_value.ps1')
@@ -131,6 +138,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
     }
     foreach ($win in $windows) {
         if (!(Is-AppWindow $win)) { continue }
+        if ($job.codex_settings) { Assert-CxNoAccessDialog $win }
         foreach ($edit in $win.FindAll('Descendants',$editCondition)) {
             if ($job.anchor -and !(Test-ChatAnchor $edit)) { continue }
             if (!(Matches-Draft $edit)) { continue }
@@ -171,7 +179,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
             if ($job.codex_settings) {
                 if ($job.app -cne 'codex') { exit 1 }
                 if (!$cxApplied) {
-                    try { $before=Get-CxSelection $match.Group } catch {
+                    try { $before=Get-CxSelection $match.Group $match.Window } catch {
+                        Assert-CxNoAccessDialog $match.Window
                         [Console]::WriteLine('{"applied":false,"reason":"picker_not_ready"}')
                         exit 0
                     }
@@ -180,6 +189,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
                         Set-CxSelection $match $job.model $job.effort
                     } catch {
                         $failure = $_.Exception.Message
+                        if ($failure -ceq 'cx_access_confirmation') { throw }
+                        Assert-CxNoAccessDialog $match.Window
                         # Restore the original choices when the draft still belongs to us.
                         try { Set-CxSelection $match $before.Model $before.Level } catch {}
                         $reason = if ($failure -match 'foreground|target the Power') { 'focus' } else { 'picker' }
@@ -193,7 +204,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
                     continue
                 }
                 Confirm-CxChat $match
-                $selection=Get-CxSelection $match.Group
+                $selection=Get-CxSelection $match.Group $match.Window
                 if (($job.model -and $selection.Model -cne $job.model) -or
                     ($job.effort -and $selection.Level -cne $job.effort)) { exit 1 }
                 $delivery='draft'
