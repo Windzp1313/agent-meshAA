@@ -98,6 +98,12 @@ function Request-CxForeground($match) {
     if ([MeshPickerKeyboard]::GetForegroundWindow() -eq $root) { return }
     # Deep-link activation may finish after the composer is exposed to accessibility.
     [void][MeshPickerKeyboard]::SetForegroundWindow($root)
+    if ([MeshPickerKeyboard]::GetForegroundWindow() -ne $root) {
+        # The accessibility provider can focus the identified composer even when
+        # the deep link did not grant foreground to this helper process.
+        Confirm-CxChat $match
+        try { $match.Editor.SetFocus() } catch {}
+    }
     for ($i=0; $i -lt 12; $i++) {
         if ([MeshPickerKeyboard]::GetForegroundWindow() -eq $root) { Confirm-CxChat $match; return }
         Start-Sleep -Milliseconds 100
