@@ -240,7 +240,7 @@ def _finish_delivery(cid, step_count, handoff):
             phase = "uncertain"
         else:
             phase = "ready"
-        rec.update(desktop_delivery_phase=phase, desktop_submitted=bool(handoff["sent"]),
+        rec.update(desktop_delivery_phase=phase, desktop_submitted=bool(handoff["sent"]), updated_at=utc_now(),
                    desktop_note=handoff.get("instruction", ""))
         save_json_file(CONVS_FILE, records)
 

@@ -79,7 +79,7 @@ function Test-ClaudeAnchor($edit) {
 }
 function Test-ChatAnchor($edit) {
     if ($job.app -ceq 'claude') { return Test-ClaudeAnchor $edit }
-    if ($edit.Current.ClassName -cne 'ProseMirror' -or $edit.Current.IsOffscreen) { return $false }
+    if ($edit.Current.ClassName -cnotmatch '(?:^| )ProseMirror(?: |$)' -or $edit.Current.IsOffscreen) { return $false }
     $scope = $edit
     for ($depth = 0; $depth -lt 7 -and $scope; $depth++) {
         if ($scope.Current.ClassName -match '(?:^| )thread-scroll-container(?: |$)') { break }
@@ -101,6 +101,7 @@ function Test-ChatAnchor($edit) {
 }
 $cxPrevious = $null
 $cxApplied = $false
+$failureReason = 'draft_not_visible'
 if ($job.codex_settings -and $job.app -ceq 'codex') { . (Join-Path $PSScriptRoot 'windows_codex_picker.ps1') }
 $filled = $false
 while ([DateTime]::UtcNow -lt $deadline) {
@@ -117,7 +118,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             }
         )
         if ($eligible.Count -gt 1) { exit 1 }
-        if ($eligible.Count -eq 1 -and !$filled) {
+        if ($eligible.Count -eq 1 -and !$filled -and !$job.visible_only) {
             $e = $eligible[0]
             $val = $null
             if ($e.TryGetCurrentPattern($valuePattern,[ref]$val) -and !$val.Current.IsReadOnly -and
@@ -134,7 +135,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
             if ($job.anchor -and !(Test-ChatAnchor $edit)) { continue }
             if (!(Matches-Draft $edit)) { continue }
             $matchingDrafts++
-            if ($job.app -ceq 'claude' -and $matchingDrafts -gt 1) { exit 1 }
+            if ($matchingDrafts -gt 1) { exit 1 }
+            $failureReason = 'send_unavailable'
             $group = $edit
             for ($depth = 0; $depth -lt 6; $depth++) {
                 $group = $tree.GetParent($group)
@@ -169,7 +171,10 @@ while ([DateTime]::UtcNow -lt $deadline) {
             if ($job.codex_settings) {
                 if ($job.app -cne 'codex') { exit 1 }
                 if (!$cxApplied) {
-                    $before=Get-CxSelection $match.Group
+                    try { $before=Get-CxSelection $match.Group } catch {
+                        [Console]::WriteLine('{"applied":false,"reason":"picker_not_ready"}')
+                        exit 0
+                    }
                     $cxPrevious=@{model=$before.Model; thinking_level=$before.Level}
                     try {
                         Set-CxSelection $match $job.model $job.effort
@@ -182,7 +187,10 @@ while ([DateTime]::UtcNow -lt $deadline) {
                         exit 0
                     }
                     $cxApplied=$true
-                    continue  # Re-find the editor and Send button after menus re-render.
+                    # Allow the native menu one final render before revalidating the draft.
+                    if ($deadline -lt [DateTime]::UtcNow.AddSeconds(2)) { $deadline=[DateTime]::UtcNow.AddSeconds(2) }
+                    $failureReason = 'draft_changed'
+                    continue
                 }
                 Confirm-CxChat $match
                 $selection=Get-CxSelection $match.Group
@@ -209,5 +217,9 @@ while ([DateTime]::UtcNow -lt $deadline) {
         if (!$job.submit -or [DateTime]::UtcNow.AddMilliseconds(500) -gt $deadline) { [Console]::WriteLine('draft'); exit 0 }
     }
     Start-Sleep -Milliseconds 250
+}
+if ($job.codex_settings) {
+    [Console]::WriteLine((@{applied=$false;reason=$failureReason} | ConvertTo-Json -Compress))
+    exit 0
 }
 exit 1

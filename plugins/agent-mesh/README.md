@@ -18,6 +18,8 @@ Add **Codex Desktop** or **Claude Desktop** to dispatch to the actual app. These
 
 Codex Desktop can match the native turn and retrieve its final reply using a read-only history client. For a project with a local working directory, Claude Desktop defaults to **Code**. The official desktop link opens that directory. Confirm the workspace in Claude when prompted. Code replies are read from the matching completed local turn, including multiline text and code blocks. No reply connector is required. Follow-ups use the same marked session. If the original session cannot be verified, display it in the Code tab before trying again.
 
+For an outstanding Code turn, opening its history also checks the original project for a finished reply. If the plugin cannot find the marked user turn within 12 seconds of recording submission, it asks you to check the original desktop window. A matched turn can keep generating for longer. For a pending Codex draft, show the original composer and use **Retry sending original draft** when available. The plugin checks native history before invoking Send.
+
 Choose **Chat** for ordinary conversations. Its default reply mode reads a verifiable final plain-text message from the visible chat. When a rich message cannot be read, you can record the answer in the relay inbox. For future Chat turns, **MCP** is an explicit alternative that uses the local `desktop_reply_server.py`; Claude may ask permission to run its `return_desktop_reply` tool. Existing pending callback drafts remain compatible. The plugin never approves workspace trust or tool permissions on your behalf.
 
 ## Runtime & Dependencies

@@ -50,7 +50,7 @@ export function desktopActions(conv, refresh) {
     }));
     actions.appendChild(restore);
   }
-  if (conv.provider === "claude_desktop" && conv.desktop_can_retry === true) {
+  if (conv.desktop_can_retry === true) {
     const restore = el("input", {type: "checkbox"});
     const label = el("label");
     label.append(restore, zh ? " 回复后恢复项目默认模型及思考等级" : " Restore project model and effort after reply");

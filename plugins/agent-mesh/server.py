@@ -234,7 +234,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mesh_wait_reply",
-        "description": "Wait for the latest reply on a conversation. Returns when the turn completes, pauses for approval or relay, is cancelled, or reaches timeout_seconds.",
+        "description": "Wait for the latest reply on a conversation. Returns when the turn completes, pauses for approval or relay, is cancelled, or reaches timeout_seconds. If should_poll is false, report instruction and do not wait again until the desktop state changes.",
         "inputSchema": {
             "type": "object",
             "required": ["conversation_id"],
@@ -470,10 +470,8 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "mesh_bind_desktop_chat":
         return engine.desktop_chat_action(args["conversation_id"], str(args["url"]))
     if name == "mesh_retry_desktop_draft":
-        from mesh_core.providers.claude_desktop import retry_desktop_draft
-
-        return retry_desktop_draft(args["conversation_id"], args.get("restore_after_reply") is True,
-                                   args.get("expected_step"))
+        return engine.retry_desktop_draft(args["conversation_id"], args.get("restore_after_reply") is True,
+                                          args.get("expected_step"))
     if name == "mesh_open_desktop_chat":
         return engine.desktop_chat_action(args["conversation_id"])
     if name == "mesh_panel_inbox":

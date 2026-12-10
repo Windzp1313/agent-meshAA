@@ -21,7 +21,7 @@ function Get-CxModel([string]$label) {
     })
     if ($matches.Count -eq 1) { return $matches[0].Name }
 }
-function Get-CxSelection($group) {
+function Find-CxSelection($group) {
     $found=@(foreach ($b in (Get-CxElements $group $buttonType)) {
         if (!$b.Current.IsEnabled) { continue }
         $exp=$null
@@ -36,8 +36,18 @@ function Get-CxSelection($group) {
             }
         }
     })
-    if ($found.Count -ne 1) { throw 'Cannot identify the current Codex model and effort.' }
-    return $found[0]
+    if ($found.Count -gt 1) { throw 'Ambiguous Codex model and effort.' }
+    if ($found.Count -eq 1) { return $found[0] }
+}
+function Get-CxSelection($group) {
+    # Electron can expose Send while the model selector is still disabled/loading.
+    $until = if ($deadline) { $deadline } else { [DateTime]::UtcNow.AddSeconds(3) }
+    do {
+        $selection = Find-CxSelection $group
+        if ($selection) { return $selection }
+        Start-Sleep -Milliseconds 120
+    } while ([DateTime]::UtcNow -lt $until)
+    throw 'Codex model selector did not become ready.'
 }
 function Confirm-CxChat($match) {
     if (!(Is-AppWindow $match.Window) -or !(Matches-Draft $match.Editor) -or

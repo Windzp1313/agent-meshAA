@@ -7,6 +7,7 @@ High-level orchestration API for Agent Mesh:
 
 from __future__ import annotations
 
+from datetime import datetime
 import re
 import secrets
 import time
@@ -28,7 +29,7 @@ from .providers import (
     list_provider_metas,
     read_local_session_summary,
 )
-from .providers.claude_desktop import can_retry_desktop_draft
+from .providers import claude_desktop, codex_desktop
 from .providers.claude_restore import finish_restore
 from .security import validate_account_id, validate_api_base, validate_conversation_id
 from .storage import (
@@ -56,16 +57,31 @@ from .storage import (
 DESKTOP_PROVIDERS = {"codex_desktop", "claude_desktop"}
 
 
+def _desktop_module(provider):
+    if provider == "claude_desktop":
+        return claude_desktop
+    if provider == "codex_desktop":
+        return codex_desktop
+    raise ValueError("Select a desktop chat.")
+
+
+def can_retry_desktop_draft(record):
+    provider = record.get("provider")
+    return provider in DESKTOP_PROVIDERS and _desktop_module(provider).can_retry_desktop_draft(record)
+
+
+def retry_desktop_draft(conversation_id, restore_after_reply=False, expected_step=None):
+    cid = validate_conversation_id(conversation_id)
+    with StateLock():
+        provider = load_json_file(CONVS_FILE).get(cid, {}).get("provider")
+    return _desktop_module(provider).retry_desktop_draft(cid, restore_after_reply, expected_step)
+
+
 def desktop_chat_action(conversation_id: str, url: str | None = None) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     with StateLock():
         rec = load_json_file(CONVS_FILE).get(cid, {})
-    if rec.get("provider") == "claude_desktop":
-        from .providers import claude_desktop as desktop
-    elif rec.get("provider") == "codex_desktop":
-        from .providers import codex_desktop as desktop
-    else:
-        raise ValueError("Select a desktop chat.")
+    desktop = _desktop_module(rec.get("provider"))
     return desktop.open_desktop_chat(rec) if url is None else desktop.bind_desktop_chat(cid, url)
 
 
@@ -711,6 +727,66 @@ def cancel_conversation(conversation_id: str) -> dict[str, Any]:
     }
 
 
+# Give the desktop time to create a native turn. This limit never applies to
+# a matched turn that is still generating.
+_CODE_CONFIRM_SECONDS = 12
+
+
+def _pending_code(record):
+    return (record.get("provider") == "claude_desktop" and record.get("desktop_mode") == "code"
+            and record.get("status") == "waiting_relay")
+
+
+def _observe_code_turn(cid, record):
+    from .providers.claude_code_history import read_code_turn
+
+    with StateLock():
+        session = load_api_session(cid)
+    receipt = session.get("desktop_receipt") or {}
+    turns = session.get("turns") or []
+    if (not receipt.get("token") or session.get("status") != "waiting_relay" or not turns
+            or turns[-1].get("role") != "user" or receipt.get("step") != len(turns) - 1):
+        return "unverified"
+    observed = read_code_turn(record.get("workspace_path", ""), session.get("desktop_prompt", ""),
+                              session_id=session.get("code_session_id", ""),
+                              started_at=turns[-1]["created_at"])
+    sid = observed.get("session_id")
+    status = observed.get("status")
+    if not sid:
+        return "unverified"
+    if status == "completed":
+        answer = observed.get("reply")
+        if isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
+            try:
+                reply_inbox(cid, answer, "Claude Desktop (Code)", receipt=receipt["token"],
+                            expected_step=receipt["step"], code_session_id=sid, native_read=True)
+            except ValueError:
+                return "unverified"  # Reload on the next poll if another reader committed first.
+            return "completed"
+    if status == "running":
+        if session.get("code_session_id") != sid or not record.get("desktop_submitted"):
+            with StateLock():
+                fresh = load_api_session(cid)
+                records = load_json_file(CONVS_FILE)
+                if (fresh.get("desktop_receipt") != receipt or fresh.get("code_session_id") not in (None, "", sid)
+                        or not _pending_code(records.get(cid, {}))):
+                    return "changed"
+                fresh["code_session_id"] = sid
+                save_api_session(cid, fresh)
+                records[cid].update(desktop_thread_id=sid, desktop_submitted=True, desktop_delivery_phase="submitted")
+                save_json_file(CONVS_FILE, records)
+        return "running"
+    return "unverified"
+
+
+def _code_confirmation_remaining(record):
+    try:
+        stamp = datetime.fromisoformat(record["updated_at"].replace("Z", "+00:00")).timestamp()
+        return max(0, _CODE_CONFIRM_SECONDS - max(0, time.time() - stamp))
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
+        return _CODE_CONFIRM_SECONDS
+
+
 def wait_reply(
     conversation_id: str,
     timeout_seconds: int = 25,
@@ -718,8 +794,11 @@ def wait_reply(
 ) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     timeout = min(max(int(timeout_seconds), 1), 120)
-    deadline = time.monotonic() + timeout
-    next_visible_check = time.monotonic()
+    started = time.monotonic()
+    deadline = started + timeout
+    confirmation_deadline = None
+    next_visible_check = started
+    native_status = "unverified"
     while True:
         with StateLock():
             convs = load_json_file(CONVS_FILE)
@@ -739,51 +818,54 @@ def wait_reply(
                         and record.get("desktop_mode") == "code")
         native_chat_pending = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
                                and record.get("desktop_reply_mode") == "native")
-        if (awaiting_callback or code_pending or native_chat_pending) and time.monotonic() >= next_visible_check:
+        if code_pending and time.monotonic() >= next_visible_check:
+            native_status = _observe_code_turn(cid, record)
+            if native_status in ("completed", "changed"):
+                continue
+            next_visible_check = time.monotonic() + 0.5
+        elif not code_pending and (awaiting_callback or native_chat_pending) and time.monotonic() >= next_visible_check:
             from .providers.claude_settings import read_visible_reply
             with StateLock():
                 session = load_api_session(cid)
                 receipt = session.get("desktop_receipt") or {}
             if receipt.get("token") and session.get("status") == "waiting_relay":
-                responder = "Claude Desktop (visible chat)"
-                native_id = None
-                if code_pending:
-                    from .providers.claude_code_history import read_code_turn
-                    turns = session.get("turns") or []
-                    observed = read_code_turn(record.get("workspace_path", ""), session.get("desktop_prompt", ""),
-                                              session_id=session.get("code_session_id", ""),
-                                              started_at=turns[-1]["created_at"])
-                    native_id = observed.get("session_id")
-                    responder = "Claude Desktop (Code)"
-                    completed = observed.get("status") == "completed" and bool(native_id)
-                    if native_id and observed.get("status") == "running":
-                        with StateLock():
-                            fresh = load_api_session(cid)
-                            if fresh.get("desktop_receipt") == receipt and fresh.get("code_session_id") in (None, "", native_id):
-                                fresh["code_session_id"] = native_id
-                                save_api_session(cid, fresh)
-                                records = load_json_file(CONVS_FILE)
-                                records[cid].update(desktop_thread_id=native_id, desktop_submitted=True,
-                                                    desktop_delivery_phase="submitted")
-                                save_json_file(CONVS_FILE, records)
-                                awaiting_callback = True
-                else:
-                    observed = read_visible_reply(cid, receipt["token"])
-                    completed = observed.get("ok")
+                observed = read_visible_reply(cid, receipt["token"])
                 answer = observed.get("reply")
-                if completed and isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
+                if observed.get("ok") and isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
                     try:
-                        reply_inbox(cid, answer, responder, receipt=receipt["token"],
-                                    expected_step=receipt["step"], code_session_id=native_id, native_read=True)
+                        reply_inbox(cid, answer, "Claude Desktop (visible chat)", receipt=receipt["token"],
+                                    expected_step=receipt["step"], native_read=True)
                     except ValueError:
-                        pass  # A callback may already have completed this turn.
+                        pass
                     else:
                         continue
-            next_visible_check = time.monotonic() + (1 if code_pending else 2)
+            next_visible_check = time.monotonic() + 2
+        if code_pending:
+            if native_status == "running":
+                awaiting_callback = True
+            elif confirmation_deadline is None:
+                confirmation_deadline = started + _code_confirmation_remaining(record)
+            if native_status != "running" and (not awaiting_callback or time.monotonic() >= confirmation_deadline):
+                return {
+                    "ok": True, "conversation_id": cid, "done": False, "status": eff,
+                    "last_step_index": tr.get("last_step_index"), "latest_reply": visible_reply,
+                    "native_turn_status": "unverified", "should_poll": False, "recent_tools": [],
+                    "instruction": ("原项目里还没有匹配这条消息的 Code 记录，无法确认客户端已接收。"
+                                    "请检查原窗口中的草稿或目录确认；状态改变后再查询。不要自动重发或连续长等。"),
+                }
         awaiting_codex = (eff == "waiting_relay" and record.get("provider") == "codex_desktop"
                           and record.get("desktop_delivery") in {"submitted", "queued"})
         if eff in ("waiting_approval", "waiting_relay") and not (awaiting_callback or awaiting_codex):
+            delivery = record.get("desktop_delivery")
+            draft_feedback = {}
+            if record.get("provider") == "codex_desktop" and delivery in ("manual", "draft"):
+                draft_feedback = {
+                    "desktop_delivery": delivery, "should_poll": False,
+                    "instruction": ("插件没有确认这条 Codex 草稿已发送。请核对原聊天的草稿和发送状态；"
+                                    "在客户端状态改变前，不要继续等待或另发一份。"),
+                }
             return {
+                **draft_feedback,
                 "ok": True,
                 "conversation_id": cid,
                 "done": False,
@@ -831,6 +913,7 @@ def wait_reply(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {
+                **({"native_turn_status": native_status, "should_poll": True} if code_pending else {}),
                 "ok": True,
                 "conversation_id": cid,
                 "done": False,
@@ -851,15 +934,25 @@ def get_history(conversation_id: str, last_n: int = 30) -> dict[str, Any]:
     with StateLock():
         convs = load_json_file(CONVS_FILE)
         record = convs.get(cid, {"conversation_id": cid})
+    native_status = None
+    if _pending_code(record):
+        native_status = _observe_code_turn(cid, record)
+        with StateLock():
+            record = load_json_file(CONVS_FILE).get(cid, record)
     tr = read_conv_transcript(record, cid, last_n=n, include_full_latest=True)
     eff = compute_effective_status(record, tr)
+    reply = tr.get("latest_reply")
+    if (record.get("provider") in DESKTOP_PROVIDERS
+            and tr.get("latest_user_step", -1) > tr.get("latest_reply_step", -1)):
+        reply = None
     return {
         "ok": True,
         "conversation_id": cid,
         "status": eff,
+        **({"native_turn_status": native_status} if native_status in ("unverified", "running", "completed") else {}),
         "conversation": {**record, "desktop_can_retry": can_retry_desktop_draft(record),
                          "last_step_index": tr.get("last_step_index")},
-        "latest_reply": tr.get("latest_reply"),
+        "latest_reply": reply,
         "turns": tr.get("turns") or [],
     }
 
@@ -1075,7 +1168,7 @@ def reply_inbox(conversation_id: str, reply_text: str, responder: str = "", *,
             if rec.get("desktop_mode") != "code" or sess.get("code_session_id") not in (None, "", code_session_id):
                 raise ValueError("The desktop Code session changed.")
             sess["code_session_id"] = code_session_id
-            rec["desktop_thread_id"] = code_session_id
+            rec.update(desktop_thread_id=code_session_id, desktop_submitted=True, desktop_delivery_phase="submitted")
         sess.pop("desktop_receipt", None)
         turns.append(
             {

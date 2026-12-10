@@ -61,8 +61,9 @@ def _exact_draft(row, draft):
         return True
     if text is None:
         return False
-    # Desktop Code serializes some URI-prefilled text as one numbered paste.
-    match = re.fullmatch(r'\n\n<pasted_content id="([0-9]{1,20})">\n(.*)\n</pasted_content id="\1">\n', text, re.DOTALL)
+    # Desktop Code can wrap URI-prefilled text in a single paste. The ID is opaque.
+    # Match both tags and the entire original draft.
+    match = re.fullmatch(r'\n\n<pasted_content id="([A-Za-z0-9_-]{1,64})">\n(.*)\n</pasted_content id="\1">\n', text, re.DOTALL)
     return bool(match and match[2] == draft)
 
 

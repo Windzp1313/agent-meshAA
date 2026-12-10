@@ -294,7 +294,7 @@ def recover_interrupted_reply(cid, step, marker):
     return True
 
 
-def _sync_state(cid, marker, status, *, tid="", reply="", note="", delivery=""):
+def _sync_state(cid, marker, status, *, tid="", reply="", note="", delivery="", phase="", watch_expired=False):
     """Check the pending turn under the same lock as the transcript commit."""
     with StateLock():
         records = load_json_file(CONVS_FILE)
@@ -304,6 +304,8 @@ def _sync_state(cid, marker, status, *, tid="", reply="", note="", delivery=""):
             "running",
         }:
             return False
+        if watch_expired and rec.get("desktop_delivery") in {"manual", "draft"}:
+            return False  # Keep the original unsent-draft diagnosis and retry eligibility.
         if tid and rec.get("codex_thread_id") not in (None, "", tid):
             return False
         sess = load_api_session(cid)
@@ -314,6 +316,8 @@ def _sync_state(cid, marker, status, *, tid="", reply="", note="", delivery=""):
         if status:
             rec.update(status=status, fully_idle=status in {"completed", "error"})
             sess["status"] = status
+        if phase:
+            rec["desktop_delivery_phase"] = phase
         if delivery:
             rec["desktop_delivery"] = delivery
         if note:
@@ -407,14 +411,14 @@ def _watch(rec):
                 cid,
                 marker,
                 "waiting_relay",
-                note="Desktop reply has not been confirmed. Check the original chat before resending.",
+                watch_expired=True, note="Desktop reply has not been confirmed. Check the original chat before resending.",
             )
         except Exception:
             _sync_state(
                 cid,
                 marker,
                 "waiting_relay",
-                note="Could not read the desktop reply. Use the original chat and relay the reply.",
+                watch_expired=True, note="Could not read the desktop reply. Use the original chat and relay the reply.",
             )
         finally:
             with _TRACK_LOCK:
@@ -423,7 +427,17 @@ def _watch(rec):
     threading.Thread(target=worker, daemon=True).start()
 
 
-def configure_codex_draft(prompt, anchor, submit, model, effort):
+_PICKER_ERRORS = {
+    "focus": "Windows 未将 Codex Desktop 切到前台。",
+    "picker": "Codex 模型选择器没有确认请求的模型和等级。",
+    "picker_not_ready": "Codex 模型选择器尚未就绪，或无法唯一识别。",
+    "draft_not_visible": "未找到唯一可见、内容完整的原 Codex 草稿。",
+    "draft_changed": "切换模型后，原 Codex 草稿未能再次核实。",
+    "send_unavailable": "已找到原 Codex 草稿，但发送按钮不可用。",
+}
+
+
+def configure_codex_draft(prompt, anchor, submit, model, effort, *, visible_only=False):
     """Set and verify choices in the exact native draft. Never fall back to an unverified send."""
     pwsh = _pwsh() if os.name == "nt" else None
     if not pwsh:
@@ -432,7 +446,7 @@ def configure_codex_draft(prompt, anchor, submit, model, effort):
     if model:
         labels.setdefault(model, model)
     request = {"app": "codex", "prompt": prompt, "anchor": anchor, "submit": submit,
-               "codex_settings": True, "model": model, "effort": effort, "known_models": labels, "seconds": 14}
+               "codex_settings": True, "visible_only": visible_only, "model": model, "effort": effort, "known_models": labels, "seconds": 14}
     script = Path(__file__).with_name("windows_composer.ps1")
     try:
         proc = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)],
@@ -441,12 +455,133 @@ def configure_codex_draft(prompt, anchor, submit, model, effort):
         result = json.loads(proc.stdout) if proc.returncode == 0 else {}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
-    if isinstance(result, dict) and result.get("reason") in {"focus", "picker"}:
+    if isinstance(result, dict) and result.get("reason") in _PICKER_ERRORS:
         return {"reason": result["reason"]}
     if (not isinstance(result, dict) or result.get("applied") is not True
             or result.get("delivery") not in ({"draft", "submitted"} if submit else {"draft"})):
         return {}
     return result
+
+
+def can_retry_desktop_draft(rec):
+    phase = rec.get("desktop_delivery_phase")
+    note = rec.get("desktop_note", "")
+    # In 1.4.0 the five-minute observer could overwrite its own pre-submit failure.
+    # For that legacy case only accept a model-controlled first draft. Retry still
+    # requires the complete native history and the unique, unmodified visible draft.
+    legacy = (phase is None and rec.get("desktop_delivery") == "manual"
+              and (note.startswith("未能在 Codex Desktop 核实指定的模型与思考等级")
+                   or (rec.get("step_count") == 1 and not rec.get("codex_thread_id")
+                       and (rec.get("model") or rec.get("thinking_level"))
+                       and note == "Desktop reply has not been confirmed. Check the original chat before resending.")))
+    return (rec.get("provider") == "codex_desktop" and rec.get("status") == "waiting_relay"
+            and rec.get("desktop_auto_send") is True and (phase == "ready" or legacy))
+
+
+def _history_items(api, method, **params):
+    for _ in range(20):
+        page = api.call(method, params)
+        yield from page["data"]
+        if not page.get("nextCursor"):
+            return
+        params["cursor"] = page["nextCursor"]
+    raise ValueError("无法完整核对 Codex 原生历史，已停止重试。")
+
+
+def _already_in_history(rec, marker):
+    """Return (thread, status, reply) only for a unique exact native turn."""
+    bound = rec.get("codex_thread_id")
+    with _History() as api:
+        if bound:
+            tid = thread_id(bound)
+        else:
+            query = {"limit": 100, "sortKey": "created_at", "useStateDbOnly": True,
+                     "currentAccountOnly": True}
+            if rec.get("workspace_path"):
+                query["cwd"] = rec["workspace_path"]
+            candidates = {thread_id(row["id"]) for archived in (False, True)
+                          for row in _history_items(api, "thread/list", archived=archived, **query)
+                          if row.get("preview", "").startswith(marker)}
+            if not candidates:
+                return None
+            if len(candidates) != 1:
+                raise ValueError("多条原生聊天含本轮标记，请核对原聊天，不会重发。")
+            tid = candidates.pop()
+        matches = []
+        for turn in _history_items(api, "thread/turns/list", threadId=tid, limit=100, itemsView="full"):
+            if any(_marked_body(c.get("text", ""), marker) is not None
+                   for u in turn.get("items", []) if u.get("type") == "userMessage"
+                   for c in u.get("content", []) if c.get("type") == "text"):
+                matches.append(turn)
+        if not matches and bound:
+            return None
+        body = _marked_body(rec["desktop_prompt"], marker)
+        status, reply = _matching_result(matches, marker, expected_body=body)
+        if len(matches) != 1 or not status:
+            raise ValueError("原生记录与本轮草稿未能唯一匹配，请核对原聊天，不会重发。")
+        return tid, status, reply
+
+
+def retry_desktop_draft(conversation_id, restore_after_reply=False, expected_step=None):
+    cid = validate_conversation_id(conversation_id)
+    with StateLock():
+        records = load_json_file(CONVS_FILE)
+        rec = records.get(cid, {})
+        session = load_api_session(cid)
+        turns = session.get("turns") or []
+        marker = rec.get("desktop_turn_marker") or ""
+        prompt = rec.get("desktop_prompt") or ""
+        if (not can_retry_desktop_draft(rec) or not turns or session.get("status") != "waiting_relay"
+                or len(turns) != rec.get("step_count") or turns[-1].get("role") != "user"
+                or turns[-1].get("desktop_turn_marker") != marker
+                or prompt != marker + "\n" + turns[-1].get("content", "")
+                or expected_step not in (None, len(turns) - 1)):
+            raise ValueError("没有已确认可重试的原 Codex 草稿。")
+        from .codex_restore import MARKER, remember_restore
+        if not MARKER.fullmatch(marker):
+            raise ValueError("原 Codex 草稿缺少轮次标记。")
+        anchor = next((t.get("desktop_turn_marker") for t in reversed(turns[:-1])
+                       if t.get("role") == "user"), "")
+        if len(turns) > 1 and not anchor:
+            raise ValueError("原 Codex 聊天下缺少上轮标记。")
+        request = session.get("codex_desktop_request") or {}
+        model = request.get("model", rec.get("model") or "")
+        effort = request.get("effort", rec.get("thinking_level") or "")
+        rec["desktop_delivery_phase"] = "retry_preparing"
+        save_json_file(CONVS_FILE, records)
+    try:
+        already_sent = _already_in_history(rec, marker)
+    except Exception:
+        _sync_state(cid, marker, "", phase="ready")
+        raise
+    if already_sent:
+        tid, status, reply = already_sent
+        note = "原生历史已核实本轮，已关联原聊天，不再发送。"
+        if not _sync_state(cid, marker, status, tid=tid, reply=reply, delivery="submitted", phase="submitted"):
+            raise ValueError("此轮状态已改变，请刷新查看。")
+        if status == "running":
+            _watch(dict(rec, codex_thread_id=tid))
+        elif status == "completed":
+            from .codex_restore import finish_restore
+            finish_restore(cid)
+        return {"ok": True, "conversation_id": cid, "status": status, "desktop_delivery": "submitted",
+                "desktop_note": note, "instruction": note, "desktop_url": _url(tid)}
+    # A crash/failed acknowledgement after this point may have followed Invoke.
+    # Keep that claim until we have an explicit pre-invocation error or a receipt.
+    receipt = configure_codex_draft(prompt, anchor, True, model, effort, visible_only=True)
+    sent = receipt.get("applied") is True and receipt.get("delivery") == "submitted"
+    if sent and (restore_after_reply or request.get("restore", rec.get("_restore_after_reply"))):
+        remember_restore(cid, marker, receipt["selected"], receipt["previous"])
+    reason = receipt.get("reason")
+    phase = "submitted" if sent else "ready" if reason in _PICKER_ERRORS else "unconfirmed"
+    note = ("已在核实的原 Codex 草稿上调用发送，等待原生回复。" if sent else
+            _PICKER_ERRORS.get(reason, "无法确认是否已发送，请检查原聊天。"))
+    status = "running" if sent else "waiting_relay"
+    delivery = "submitted" if sent else "manual"
+    _sync_state(cid, marker, status, note=note, delivery=delivery, phase=phase)
+    _watch(rec)
+    return {"ok": sent, "conversation_id": cid, "status": status, "desktop_delivery": delivery,
+            "desktop_settings_applied": bool(receipt.get("applied")), "desktop_note": note, "instruction": note}
 
 
 class CodexDesktopAdapter(ProviderAdapter):
@@ -537,6 +672,9 @@ class CodexDesktopAdapter(ProviderAdapter):
                 desktop_note=_GUIDE,
             )
             current.pop("error", None)
+            current["desktop_delivery_phase"] = "preparing"
+            sess["codex_desktop_request"] = {"model": model, "effort": effort,
+                                             "restore": bool(rec.get("_restore_after_reply"))}
             records[cid] = current
             save_api_session(cid, sess)
             save_json_file(CONVS_FILE, records)
@@ -552,8 +690,10 @@ class CodexDesktopAdapter(ProviderAdapter):
                 delivery = receipt.get("delivery", "manual")
                 if not receipt.get("applied"):
                     note = "未能在 Codex Desktop 核实指定的模型与思考等级，未自动发送。请在原聊天核对设置与完整草稿。"
-                    if receipt.get("reason") == "focus":
-                        note = "Windows 未将 Codex Desktop 切到前台，插件没有发送。请打开目标草稿，再重试。"
+                    if receipt.get("reason") in _PICKER_ERRORS:
+                        note = _PICKER_ERRORS[receipt["reason"]] + "插件没有发送，请显示原草稿后重试。"
+                    elif auto:
+                        note = "未取得 Codex 发送凭据，请先检查原聊天。为避免重复，不自动重发。"
                 elif delivery == "draft":
                     note = "已在 Codex Desktop 切换并核实模型和思考等级。请核对草稿后发送。"
             elif new:
@@ -585,7 +725,9 @@ class CodexDesktopAdapter(ProviderAdapter):
             from .codex_restore import remember_restore
             selected = receipt.get("selected") or {"model": model, "thinking_level": effort}
             remember_restore(cid, marker, selected, receipt["previous"])
-        _sync_state(cid, marker, status, note=note, delivery=delivery)
+        phase = ("submitted" if status == "running" else
+                 "ready" if receipt.get("reason") in _PICKER_ERRORS else "unconfirmed")
+        _sync_state(cid, marker, status, note=note, delivery=delivery, phase=phase)
         _watch(current)
         return {
             "ok": True,
