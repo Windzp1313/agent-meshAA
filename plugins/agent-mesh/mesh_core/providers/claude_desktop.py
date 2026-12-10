@@ -13,7 +13,8 @@ import subprocess
 import sys
 import uuid
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
+from pathlib import Path
 
 from ..security import validate_conversation_id
 from ..storage import (
@@ -32,9 +33,17 @@ from .claude_settings import apply_settings
 from .desktop_composer import fill_claude_followup, submit_visible_draft
 from .desktop_receipt import with_reply_request
 
+NEW_CODE = "claude://code/new"
 NEW_CHAT = "claude://claude.ai/new"
 CHAT_PREFIX = "claude://claude.ai/chat/"
 PRIVATE_CHAT = re.compile(r"(?:https|claude)://claude\.ai/chat/([0-9a-fA-F-]{36})/?\Z")
+
+
+def _option(source, key, accepted, default):
+    value = source.get(key, default)
+    if value not in accepted:
+        raise ValueError(f"Invalid {key}.")
+    return value
 
 
 def _chat_link(value: str) -> str:
@@ -54,6 +63,8 @@ def bind_desktop_chat(conversation_id: str, url: str) -> dict[str, Any]:
         rec = convs.get(cid)
         if not rec or rec.get("provider") != "claude_desktop":
             raise ValueError("This conversation does not belong to Claude Desktop.")
+        if rec.get("desktop_mode") == "code":
+            raise ValueError("A Code session is matched by its project and marked turn. Chat links cannot bind it.")
         if rec.get("desktop_url") and rec["desktop_url"] != link:
             raise ValueError(
                 "This conversation is already bound to a different Claude chat."
@@ -88,13 +99,26 @@ def open_desktop_chat(
         and session.get("status") == "waiting_relay"
     )
     prompt = with_reply_request(cid, turns[-1]["content"]) if pending else ""
+    code = rec.get("desktop_mode") == "code"
+    workspace = rec.get("workspace_path", "")
+    previous_draft = session.get("previous_desktop_prompt", "")
+    if code and not Path(workspace).is_absolute():
+        raise ValueError("Code 模式需要项目的绝对工作目录。")
+    if pending and code:
+        with StateLock():
+            current = load_api_session(cid)
+            if current.get("turns") != turns or current.get("status") != "waiting_relay":
+                raise ValueError("The pending desktop turn changed.")
+            if current.get("desktop_prompt") != prompt:
+                current["desktop_prompt"] = prompt
+                save_api_session(cid, current)
     expected = str(session.get("model") or "")
     effort = str(session.get("thinking_level") or "")
     result = {"ok": True, "desktop_opened": False, "prefilled": False, "sent": False,
               "desktop_settings_applied": False}
     if not _dispatch and prompt:
         result["desktop_draft"] = prompt
-    bound = rec.get("desktop_url")
+    bound = None if code else rec.get("desktop_url")
     if _visible_retry:
         link = None
         result["prefilled"] = True  # The picker must verify the complete visible draft.
@@ -108,15 +132,14 @@ def open_desktop_chat(
         link = None
         instruction = "请切回原来的 Claude 聊天，从插件复制完整草稿并发送。"
     elif not pending or len(turns) != 1 or rec.get("desktop_submitted"):
-        result["instruction"] = (
-            "请回到原来的 Claude 桌面聊天。可绑定该聊天的私人链接，或从插件复制完整草稿再手动粘贴。"
-        )
+        result["instruction"] = ("请从 Claude Desktop 的 Code 历史中打开原项目会话。" if code else
+                                 "请回到原来的 Claude 桌面聊天。可绑定该聊天的私人链接，或从插件复制完整草稿再手动粘贴。")
         return result
     else:
-        link = NEW_CHAT
+        link = NEW_CODE + "?" + urlencode({"folder": workspace}) if code else NEW_CHAT
         # Never let Claude's 14k-character limit or Windows' encoded command-line
         # length silently change a longer message.
-        candidate = NEW_CHAT + "?q=" + quote(prompt, safe="")
+        candidate = (link + "&q=" if code else NEW_CHAT + "?q=") + quote(prompt, safe="")
         if len(prompt) < 14000 and (sys.platform != "win32" or len(candidate) < 30000):
             link = candidate
             result["prefilled"] = True
@@ -140,15 +163,26 @@ def open_desktop_chat(
         if len(turns) > 1 and not _visible_retry:
             # Fill the uniquely identified original chat first, without sending.
             # Both the picker and the send guard must later match this exact draft.
-            action = fill_claude_followup(prompt, f"conversation_id={cid} and receipt=", False, "")
-            result["prefilled"] = action == "draft"
+            if code:
+                from .claude_code_native import fill_code_followup
+                result["prefilled"] = bool(previous_draft and fill_code_followup(prompt, previous_draft, workspace=workspace))
+            else:
+                from .desktop_receipt import reply_anchor
+                anchor = reply_anchor(cid, session.get("previous_reply_mode", "mcp"))
+                action = fill_claude_followup(prompt, anchor, False, "")
+                result["prefilled"] = action == "draft"
             result["desktop_opened"] = bool(link) or result["prefilled"]
             if result["prefilled"]:
                 instruction = "已在原 Claude 聊天中填入追问。"
         if result["prefilled"]:
             selected_model, selected_effort = expected, effort
             if expected or effort or rec.get("desktop_auto_send") is True:
-                choice = apply_settings(prompt, expected, effort, session.get("require_previous"))
+                if code:
+                    from .claude_code_native import apply_code_settings
+                    choice = apply_code_settings(prompt, expected, effort, session.get("require_previous"),
+                                                 workspace=workspace, anchor=previous_draft)
+                else:
+                    choice = apply_settings(prompt, expected, effort, session.get("require_previous"))
                 if not choice.get("ok"):
                     detail = choice.get("error") or "无法核实所选模型或思考等级。"
                     result["instruction"] = f"草稿尚未发送。{detail}"
@@ -175,8 +209,13 @@ def open_desktop_chat(
                         # A timeout or a crash after this point must never enable a second send.
                         item["desktop_delivery_phase"] = "invoking"
                         save_json_file(CONVS_FILE, records)
-                if still_pending and submit_visible_draft("claude", prompt, expected_model=selected_model,
-                                                          expected_effort=selected_effort):
+                if code:
+                    from .claude_code_native import submit_code_draft
+                    sent = still_pending and submit_code_draft(prompt, selected, workspace=workspace, anchor=previous_draft)
+                else:
+                    sent = still_pending and submit_visible_draft("claude", prompt, expected_model=selected_model,
+                                                                 expected_effort=selected_effort)
+                if sent:
                     result["sent"] = True
                     instruction += " 已通过客户端发送，等待回传。"
                 else:
@@ -265,6 +304,9 @@ def _queue(
         sess = load_api_session(cid)
         turns = sess.setdefault("turns", [])
         previous_step = len(turns) - 1
+        sess["previous_desktop_prompt"] = sess.pop("desktop_prompt", "")
+        sess["previous_reply_mode"] = sess.get("last_reply_mode", "mcp")
+        sess["last_reply_mode"] = rec.get("desktop_reply_mode", "native")
         turns.append(
             {
                 "role": "user",
@@ -300,6 +342,8 @@ def _queue(
     _finish_delivery(cid, len(turns), handoff)
     return {
         **handoff,
+        "desktop_mode": item.get("desktop_mode", "chat"),
+        "desktop_reply_mode": item.get("desktop_reply_mode", "native"),
         "ok": True,
         "queued": True,
         "provider": "claude_desktop",
@@ -322,6 +366,8 @@ class ClaudeDesktopAdapter(ProviderAdapter):
         return {
             "type": self.meta.type_id,
             "id": str(raw.get("id") or "claude-desktop"),
+            "desktop_mode": _option(raw, "desktop_mode", {"code", "chat"}, "code" if project_workspace else "chat"),
+            "desktop_reply_mode": _option(raw, "desktop_reply_mode", {"native", "mcp"}, "native"),
             "model": str(raw.get("model") or "").strip(),
             "thinking_level": str(raw.get("thinking_level") or "").strip().lower(),
             "desktop_auto_send": raw.get("desktop_auto_send") is True,
@@ -335,10 +381,19 @@ class ClaudeDesktopAdapter(ProviderAdapter):
     def start_conversation(
         self, proj, collab, prompt, title, project_dir, model, profile
     ):
+        workspace = proj.get("workspace_path") or project_dir or ""
+        mode = _option(collab, "desktop_mode", {"code", "chat"}, "code" if workspace else "chat")
+        if mode == "code" and collab.get("desktop_reply_mode", "native") != "native":
+            raise ValueError("Code 模式使用项目会话记录回传。MCP 回传可在 Chat 模式中选择。")
+        if mode == "code" and (not Path(workspace).is_absolute() or not Path(workspace).is_dir()):
+            raise ValueError("Code 模式需要已存在的本机项目目录。请检查协作项目的工作目录。")
         return _queue(
             {
                 "conversation_id": str(uuid.uuid4()),
                 "provider": self.meta.type_id,
+                "desktop_mode": mode,
+                "desktop_reply_mode": _option(collab, "desktop_reply_mode", {"native", "mcp"}, "native"),
+                "workspace_path": workspace if mode == "code" else "",
                 "project_key": proj["key"],
                 "collaborator_id": collab["id"],
                 "collaborator_label": collab["label"],

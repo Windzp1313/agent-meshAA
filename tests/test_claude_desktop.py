@@ -117,7 +117,7 @@ class ClaudeDesktopTests(unittest.TestCase):
         self.assertFalse(followup["sent"])
         self.fill.assert_called_once_with(
             "two [test return receipt]",
-            f"conversation_id={cid} and receipt=",
+            f"[mesh:{cid}:",
             False,
             "",
         )
@@ -181,7 +181,7 @@ class ClaudeDesktopTests(unittest.TestCase):
         self.assertTrue(followed["sent"])
         self.fill.assert_called_once_with(
             "again [test return receipt]",
-            f"conversation_id={record['conversation_id']} and receipt=",
+            f"[mesh:{record['conversation_id']}:",
             False,
             "",
         )

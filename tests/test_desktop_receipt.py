@@ -28,7 +28,9 @@ def receipt(cid, prompt):
     assert draft == with_reply_request(cid, prompt)
     return re.search(r"receipt=([a-zA-Z0-9_-]+)",draft)[1]
 
-engine.save_project({"key":"fixture", "collaborators":[{"type":"claude_desktop","id":"fable","model":"claude-fable-5-2"}]})
+engine.save_project({"key":"fixture", "collaborators":[{"type":"claude_desktop","id":"fable","model":"claude-fable-5-2",
+                                                  "desktop_mode":"chat","desktop_reply_mode":"mcp"},
+                                                 {"type":"claude_desktop","id":"native","desktop_mode":"chat"}]})
 with (patch("mesh_core.providers.claude_desktop._launch"),
       patch("mesh_core.providers.claude_desktop.apply_settings", return_value={"ok":False,"error":"fixture"}),
       patch("mesh_core.providers.claude_desktop.fill_claude_followup", return_value="manual")):
@@ -68,14 +70,17 @@ with (patch("mesh_core.providers.claude_desktop._launch"),
     assert [t["content"] for t in load_api_session(cid)["turns"]] == ["first","fixture reply","second","manual reply"]
 
     # Simulate a native Send already confirmed, with the callback unavailable.
-    third = engine.create_conversation("third", project="fixture", target="fable")
+    third = engine.create_conversation("third", project="fixture", target="native")
     cid = third["conversation_id"]
     from mesh_core.storage import CONVS_FILE, StateLock, load_json_file, save_json_file
-    token = receipt(cid, "third")
+    token = load_api_session(cid)["desktop_receipt"]["token"]
+    private = with_reply_request(cid, "third")
+    assert "[mesh:" + cid + ":" in private and token not in private and "return_desktop_reply" not in private
     with StateLock():
         records = load_json_file(CONVS_FILE)
         records[cid]["desktop_submitted"] = True
         save_json_file(CONVS_FILE, records)
+    assert callback(cid, token, "callback disabled")["result"]["isError"]
     with patch("mesh_core.providers.claude_settings.read_visible_reply",
                return_value={"ok": True, "reply": "verified desktop text"}) as reader:
         assert engine.wait_reply(cid,2)["latest_reply"] == "verified desktop text"
@@ -86,6 +91,35 @@ with (patch("mesh_core.providers.claude_desktop._launch"),
 
 
 class DesktopRelayTests(unittest.TestCase):
+    def test_native_marker_is_stable_without_exposing_callback_token(self):
+        from unittest.mock import patch
+        sys.path.insert(0, str(PLUGIN))
+        self.addCleanup(sys.path.remove, str(PLUGIN))
+        from contextlib import nullcontext
+        from mesh_core.providers import desktop_receipt as receipt
+        cid = "12345678-abcd-abcd-abcd-123456789abc"
+        session = {"turns": [{"role": "user", "content": "A1"}], "status": "waiting_relay"}
+        rec = {"provider": "claude_desktop"}
+        with (patch.object(receipt, "StateLock", nullcontext),
+              patch.object(receipt, "load_api_session", return_value=session),
+              patch.object(receipt, "load_json_file", return_value={cid: rec}),
+              patch.object(receipt, "save_api_session")):
+            draft = receipt.with_reply_request(cid, "A1")
+            token = session["desktop_receipt"]["token"]
+            self.assertEqual(draft, "A1\n\n" + receipt.native_marker(cid, token))
+            self.assertNotIn(token, draft)
+            self.assertNotIn("return_desktop_reply", draft)
+            self.assertFalse(receipt.valid_receipt(session, token))
+            self.assertTrue(receipt.valid_receipt(session, token, native_read=True))
+            self.assertFalse(receipt.valid_receipt(session, draft.rsplit(":", 1)[1][:-1]))
+            rec["desktop_reply_mode"] = "mcp"
+            self.assertEqual(receipt.with_reply_request(cid, "A1"), draft)
+            # A draft issued by an older installation retains its original token and instructions.
+            del session["desktop_receipt"]["mode"]
+            legacy = receipt.with_reply_request(cid, "A1")
+            self.assertIn("return_desktop_reply", legacy)
+            self.assertIn("receipt=" + token + ".", legacy)
+
     def test_return_only_to_current_pending_desktop_turn(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = subprocess.run([sys.executable, "-B", "-c", HARNESS], cwd=PLUGIN,

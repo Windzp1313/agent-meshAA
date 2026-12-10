@@ -132,23 +132,40 @@ def ag_labels():
         return dict(_ag_labels)
 
 
-def catalog(provider, refresh=False):
+def catalog(provider, refresh=False, *, desktop_mode=None):
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider")
     detected = {}
     if provider in ("codex", "codex_desktop"):
         detected = codex_catalog(desktop=provider == "codex_desktop")
     elif provider == "claude_desktop":
-        from .providers.claude_settings import desktop_catalog
-        detected = desktop_catalog(refresh=refresh)
+        if desktop_mode == "code":
+            from .providers.claude_code_native import scan_code_picker
+            from .storage import STATE_DIR
+            cache = STATE_DIR / "claude_code_desktop_models.json"
+            with StateLock():
+                detected = load_json_file(cache)
+            if refresh:
+                selection = scan_code_picker()
+                if not selection.get("ok"):
+                    raise ValueError(selection.get("error") or "请先在 Claude Desktop 显示 Code 输入框。")
+                skipped = set(selection.get("unscanned", []))
+                detected = {k: detected.get(k, {}) if k in skipped else v
+                            for k, v in selection["models"].items()}
+                with StateLock():
+                    save_json_file(cache, detected)
+        else:
+            from .providers.claude_settings import desktop_catalog
+            detected = desktop_catalog(refresh=refresh)
     elif provider == "antigravity":
         detected = ag_catalog(refresh)
     with StateLock():
-        custom = load_json_file(PROFILE_FILE).get(provider, {})
+        key = "claude_desktop:code" if provider == "claude_desktop" and desktop_mode == "code" else provider
+        custom = load_json_file(PROFILE_FILE).get(key, {})
     return {**detected, **custom}
 
 
-def save_options(provider, model, levels):
+def save_options(provider, model, levels, *, desktop_mode=None):
     if provider not in PROVIDERS or not isinstance(model, str) or not MODEL_ID.fullmatch(model):
         raise ValueError("Select a provider and a valid model ID")
     if not isinstance(levels, dict) or len(levels) > 64:
@@ -163,7 +180,8 @@ def save_options(provider, model, levels):
             raise ValueError("Use the effort value itself for this provider")
     with StateLock():
         profiles = load_json_file(PROFILE_FILE)
-        options = profiles.setdefault(provider, {})
+        key = "claude_desktop:code" if provider == "claude_desktop" and desktop_mode == "code" else provider
+        options = profiles.setdefault(key, {})
         if levels:
             options[model] = dict(levels)
         else:
@@ -172,7 +190,7 @@ def save_options(provider, model, levels):
     return {"ok": True}
 
 
-def resolve_effort(provider, model, level):
+def resolve_effort(provider, model, level, *, desktop_mode=None):
     """Return the provider's wire value. Empty means no explicit override."""
     if provider in ("codex_desktop", "claude_desktop") and model and (
         not isinstance(model, str) or len(model) > 200 or not model.isprintable()
@@ -185,7 +203,7 @@ def resolve_effort(provider, model, level):
     key = model
     if provider == "codex" and not key:
         key = read_codex_config().get("model", "")
-    options = catalog(provider).get(key)
+    options = (catalog(provider, desktop_mode="code") if desktop_mode == "code" else catalog(provider)).get(key)
     if provider in ("codex_desktop", "claude_desktop") and level == "mid" and "mid" not in (options or {}):
         level = "medium"
     if provider in ("codex_desktop", "claude_desktop") and not options:

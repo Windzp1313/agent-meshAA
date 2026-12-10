@@ -50,7 +50,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": "List detected and user-configured thinking levels by model. An explicit desktop refresh may open its model picker.",
         "inputSchema": {"type": "object", "required": ["provider"], "properties": {
             "provider": {"type": "string", "enum": list(efforts.PROVIDERS)},
-            "refresh": {"type": "boolean"}
+            "refresh": {"type": "boolean"},
+            "desktop_mode": {"type": "string", "enum": ["code", "chat"]}
         }, "additionalProperties": False},
         "_meta": {"ui": {"visibility": ["model", "app"]}},
     },
@@ -60,6 +61,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "required": ["provider", "model", "levels"], "properties": {
             "provider": {"type": "string", "enum": list(efforts.PROVIDERS)},
             "model": {"type": "string"},
+            "desktop_mode": {"type": "string", "enum": ["code", "chat"]},
             "levels": {"type": "object", "additionalProperties": {"type": "string"}}
         }, "additionalProperties": False},
         "_meta": {"ui": {"visibility": ["app"]}},
@@ -193,6 +195,8 @@ TOOLS: list[dict[str, Any]] = [
                 "target": {"type": "string", "description": "Optional collaborator selector when a project has multiple collaborators (e.g. 'codex', model name/key, 'antigravity', or '#2')."},
                 "project_id": {"type": "string", "description": "Optional explicit Antigravity project UUID override."},
                 "thinking_level": {"type": "string", "description": "Initial effort. See mesh_list_efforts."},
+                "desktop_mode": {"type": "string", "enum": ["code","chat"], "description": "External desktop collaborator only. Code works in the selected project folder. Chat is for ordinary questions. Omit to use the saved mode."},
+                "desktop_reply_mode": {"type": "string", "enum": ["native","mcp"], "description": "Default native reads the completed response. Use mcp only when explicitly requested for Chat."},
                 "restore_after_reply": {"type": "boolean", "description": "For desktop collaborators, restore defaults after the reply. Defaults to true when this call overrides model or effort. Pass false only to keep the override."},
                 "model": {"type": "string", "description": "Optional model override."},
                 "profile": {"type": "string", "description": "Optional profile name."},
@@ -387,13 +391,13 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "mesh_list_efforts":
         provider = args["provider"]
-        models = efforts.catalog(provider, args.get("refresh", False))
+        models = efforts.catalog(provider, args.get("refresh", False), desktop_mode=args.get("desktop_mode"))
         labels = efforts.ag_labels() if provider == "antigravity" else {}
         if provider == "codex_desktop":
             labels = efforts.codex_desktop_labels()
         return {"ok": True, "models": models, "labels": labels, "suggested": efforts.SUGGESTED[provider]}
     if name == "mesh_save_efforts":
-        return efforts.save_options(args["provider"], args["model"], args["levels"])
+        return efforts.save_options(args["provider"], args["model"], args["levels"], desktop_mode=args.get("desktop_mode"))
 
     if name == "mesh_list_models":
         return engine.list_models()
@@ -416,6 +420,7 @@ def handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             model=args.get("model"),
             profile=args.get("profile"),
             thinking_level=args.get("thinking_level"),
+            desktop_mode=args.get("desktop_mode"), desktop_reply_mode=args.get("desktop_reply_mode"),
             restore_after_reply=args.get("restore_after_reply"),
         )
 

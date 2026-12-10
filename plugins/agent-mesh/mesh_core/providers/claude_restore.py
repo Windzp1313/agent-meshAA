@@ -67,7 +67,13 @@ def finish_restore(cid):
         job["status"] = "restoring"
         save_api_session(cid, session)
     from .claude_settings import restore_settings
-    result = restore_settings(cid, job["token"], job["selected"], job["defaults"])
+    record = load_json_file(CONVS_FILE).get(cid, {})
+    if record.get("desktop_mode") == "code":
+        from .claude_code_native import restore_code_settings
+        result = restore_code_settings(session.get("desktop_prompt", ""), job["selected"], job["defaults"],
+                                       workspace=record.get("workspace_path", ""))
+    else:
+        result = restore_settings(cid, job["token"], job["selected"], job["defaults"])
     status = "restored" if result.get("ok") else "unverified"
     note = result.get("error", "")
     with StateLock():
@@ -96,7 +102,7 @@ def restore_completed_defaults(conversation_id):
         if (record.get("provider") != "claude_desktop" or record.get("status") != "completed"
                 or session.get("status") != "completed" or len(turns) != record.get("step_count")
                 or len(turns) < 2 or turns[-2].get("role") != "user" or turns[-1].get("role") != "assistant"
-                or turns[-1].get("responder") not in ("Claude Desktop", "Claude Desktop (visible chat)")):
+                or turns[-1].get("responder") not in ("Claude Desktop", "Claude Desktop (visible chat)", "Claude Desktop (Code)")):
             raise ValueError("需要已收到客户端回复的原 Claude 聊天。")
         step = len(turns) - 2
         job = session.get("restore_after_reply") or {}
@@ -111,8 +117,13 @@ def restore_completed_defaults(conversation_id):
         if not selected.get("model") or not defaults.get("model"):
             raise ValueError("无法确定发送时或要恢复的模型。")
     from .claude_settings import restore_completed_settings
-    result = restore_completed_settings(cid, dispatch.get("receipt_digest", ""), turns[-2]["content"],
-                                        turns[-1]["content"], selected, defaults)
+    if record.get("desktop_mode") == "code":
+        from .claude_code_native import restore_code_settings
+        result = restore_code_settings(session.get("desktop_prompt", ""), selected, defaults,
+                                       workspace=record.get("workspace_path", ""))
+    else:
+        result = restore_completed_settings(cid, dispatch.get("receipt_digest", ""), turns[-2]["content"],
+                                            turns[-1]["content"], selected, defaults)
     if not result.get("ok"):
         return {"ok": False, "desktop_restore_status": "unverified", "desktop_restore_note": result.get("error", "")}
     with StateLock():

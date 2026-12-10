@@ -1,4 +1,4 @@
-import { desktopEffort, desktopModel, populateDesktopSettings, syncApiCollaboratorEffort, syncEffort } from "./efforts.js";
+import { desktopEffort, desktopModel, populateDesktopSettings, syncApiCollaboratorEffort, syncClaudeModes, syncEffort } from "./efforts.js";
 import { getLang, statusLabel, t, thinkingLabel } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
 import { desktopActions } from "./desktop-chat.js";
@@ -341,6 +341,10 @@ export function populateAddAgentPanel() {
       editing?.desktop_auto_send ?? (state.addAgentType === "codex_desktop");
     if (state.addAgentType === "codex_desktop") {
       document.getElementById("codex_desktop-workspace").value = editing?.workspace_path || primaryWs;
+    } else {
+      document.getElementById("claude_desktop-mode").value = editing?.desktop_mode || (primaryWs ? "code" : "chat");
+      document.getElementById("claude_desktop-reply-mode").value = editing?.desktop_reply_mode || "native";
+      syncClaudeModes();
     }
     populateDesktopSettings(state.addAgentType, editing?.model || "", editing?.thinking_level || "");
     return;
@@ -527,6 +531,12 @@ export async function confirmAddAgent() {
       };
       if (type === "codex_desktop") {
         entry.workspace_path = document.getElementById("codex_desktop-workspace").value.trim() || currentPrimaryWorkspace();
+      } else {
+        entry.desktop_mode = document.getElementById("claude_desktop-mode").value;
+        entry.desktop_reply_mode = document.getElementById("claude_desktop-reply-mode").value;
+        if (entry.desktop_mode === "code" && !currentPrimaryWorkspace()) {
+          throw new Error(getLang() === "zh" ? "请为 Code 模式选择本机项目目录。" : "Choose a local project folder for Code mode.");
+        }
       }
       if (!entry.model && document.getElementById(type + "-model").value === "__custom__") {
         throw new Error(t("custom_model_label"));

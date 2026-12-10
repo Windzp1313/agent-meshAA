@@ -199,6 +199,21 @@
             <input id="claude_desktop-label" placeholder="Claude Desktop" />
           </div>
           <div class="field">
+            <label for="claude_desktop-mode" data-i18n="desktop_mode_label">桌面模式</label>
+            <select id="claude_desktop-mode">
+              <option value="code" data-i18n="desktop_mode_code">Code（项目代码）</option>
+              <option value="chat" data-i18n="desktop_mode_chat">Chat（普通聊天）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="claude_desktop-reply-mode" data-i18n="desktop_reply_label">回复方式</label>
+            <select id="claude_desktop-reply-mode">
+              <option value="native" data-i18n="desktop_reply_native">直接读取已完成的回复</option>
+              <option value="mcp" data-i18n="desktop_reply_mcp">通过 MCP 工具回传</option>
+            </select>
+            <small id="claude_desktop-reply-hint"></small>
+          </div>
+          <div class="field">
             <label for="claude_desktop-model" data-i18n="model_label">模型</label>
             <div class="input-row">
               <select id="claude_desktop-model"></select>

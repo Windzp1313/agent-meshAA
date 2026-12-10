@@ -59,10 +59,11 @@ async function main() {
           if (name === "mesh_list_models") r = {models: {f:{name:"Fable", model_id:"fable", thinking_level:"max"}}};
           if (name === "mesh_list_efforts") {
             if (["claude_desktop", "codex_desktop"].includes(a.provider)) {
-              if (a.refresh) window.desktopScans.push(a.provider);
+              if (a.refresh) window.desktopScans.push([a.provider,a.desktop_mode]);
               r = a.provider === "codex_desktop"
                 ? {models:{ "desktop-alpha": {low:"low",max:"max"}, "desktop-beta": {high:"high"} },labels:{"desktop-alpha":"Alpha"},suggested:[]}
-                : {models: a.refresh ? { "claude-fable-5-2": {low:"low",high:"high"} } : {},suggested:[]};
+                : a.desktop_mode === "chat" ? {models:{"chat-fixture": {max:"max"}},suggested:[]}
+                : {models: a.refresh ? { "code-fixture": {low:"low",high:"high"} } : {},suggested:[]};
             } else r = {models:{},suggested:["high","xhigh","max"]};
           }
           if (name === "mesh_discover_projects") r = {workspace_projects:[{name:"Work",path:"/work"}]};
@@ -117,14 +118,25 @@ async function main() {
         await page.selectOption("#codex_desktop-thinking", "max");
       } else {
         assert.deepEqual(await host.evaluate(() => window.desktopScans), []);
+        assert.equal(await page.locator("#claude_desktop-mode").inputValue(), "code");
+        assert.equal(await page.locator("#claude_desktop-reply-mode").inputValue(), "native");
+        assert.equal(await page.locator("#claude_desktop-reply-mode").isDisabled(), true);
+        await page.selectOption("#claude_desktop-mode", "chat");
+        assert.equal(await page.locator("#claude_desktop-reply-mode").isEnabled(), true);
+        await page.selectOption("#claude_desktop-reply-mode", "mcp");
+        await page.selectOption("#claude_desktop-model", "chat-fixture");
+        await page.selectOption("#claude_desktop-mode", "code");
+        assert.equal(await page.locator("#claude_desktop-reply-mode").inputValue(), "native");
+        assert.equal(await page.locator("#claude_desktop-model").inputValue(), "");
+        assert.equal(await page.locator('#claude_desktop-model option[value="chat-fixture"]').count(), 0);
         await page.selectOption("#claude_desktop-model", "__custom__");
-        await page.fill("#claude_desktop-custom-model", "claude-fable-5-2");
+        await page.fill("#claude_desktop-custom-model", "code-fixture");
         await page.selectOption("#claude_desktop-thinking", "__custom__");
         await page.fill("#claude_desktop-custom-effort", "high");
         await click("claude_desktop-scan");
-        await page.waitForFunction(() => document.querySelector("#claude_desktop-model").value === "claude-fable-5-2");
+        await page.waitForFunction(() => document.querySelector("#claude_desktop-model").value === "code-fixture");
         assert.equal(await page.locator("#claude_desktop-thinking").inputValue(), "high");
-        assert.deepEqual(await host.evaluate(() => window.desktopScans), ["claude_desktop"]);
+        assert.deepEqual(await host.evaluate(() => window.desktopScans), [["claude_desktop","code"]]);
       }
       await click("confirm-add-agent-btn");
     }
@@ -134,9 +146,11 @@ async function main() {
     await click("confirm-add-agent-btn");
     await edit(5);
     assert.equal(await page.locator("#claude_desktop-thinking").inputValue(), "high");
-    await page.selectOption("#claude_desktop-model", "");
+    await page.selectOption("#claude_desktop-mode", "chat");
+    assert.equal(await page.locator('#claude_desktop-model option[value="code-fixture"]').count(), 0);
+    await page.selectOption("#claude_desktop-reply-mode", "mcp");
     await click("cancel-add-agent-btn");
-    assert.match(await list.nth(5).textContent(), /claude-fable-5-2.*high/);
+    assert.match(await list.nth(5).textContent(), /Code.*code-fixture.*high/);
     await click("save-project-btn");
     await host.waitForFunction(() => !!window.saved);
     const saved = await host.evaluate(() => window.saved.collaborators);
@@ -155,7 +169,9 @@ async function main() {
     assert.equal(saved[4].thinking_level, "max");
     assert.equal(saved[5].type, "claude_desktop");
     assert.equal(saved[5].desktop_auto_send, false);
-    assert.equal(saved[5].model, "claude-fable-5-2");
+    assert.equal(saved[5].desktop_mode, "code");
+    assert.equal(saved[5].desktop_reply_mode, "native");
+    assert.equal(saved[5].model, "code-fixture");
     assert.equal(saved[5].thinking_level, "high");
     assert.equal(await host.evaluate(() => window.saved.controller.account_id), "controller-offline");
     await click("open-inbox-btn");
@@ -178,7 +194,7 @@ async function main() {
     assert.deepEqual(await host.evaluate(() => window.restoreCalls), [{conversation_id:"finished"}]);
     assert.equal(await host.evaluate(() => window.retryCalls.length), 1);
     assert.deepEqual(errors, []);
-    console.log("Browser passed: literal efforts, edit/cancel, desktop model/effort detection, manual entry and no automatic desktop scan.");
+    console.log("Browser passed: project agents, Code/Chat modes, isolated model catalogs, reply preferences and desktop settings.");
   } finally {
     await browser.close();
   }

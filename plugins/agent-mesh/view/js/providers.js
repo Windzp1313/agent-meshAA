@@ -14,6 +14,7 @@ function desktopProvider(type, panelId, tagClass) {
     renderDraftMain(c, head, main) {
       head.appendChild(el("span", {className: "tag " + tagClass}, t(type)));
       if (c.label && c.label !== t(type)) head.appendChild(el("span", null, c.label));
+      if (c.desktop_mode) head.appendChild(el("span", {className: "tag"}, c.desktop_mode === "code" ? "Code" : "Chat"));
       if (c.model) head.appendChild(el("span", {className: "tag"}, c.model));
       if (c.thinking_level) head.appendChild(el("span", {className: "tag"}, c.thinking_level));
       main.appendChild(head);

@@ -61,6 +61,14 @@ foreach ($bad in @(
     if (Test-RepeatedClaudeDraft $bad $draft) { throw 'distinct drafts accepted' }
 }
 if (Test-RepeatedClaudeDraft "hello`nhello" 'hello') { throw 'unmarked duplicate' }
+$label = '[mesh:00000000-0000-0000-0000-000000000012:abcdef012345abcdef012345]'
+$standard = 'test' + "`n`n" + $label
+$collapsed = 'test' + "`n" + $label
+if (!(Test-MeshDraftValue $collapsed $standard claude)) { throw 'Native label blank line not recognized' }
+if (!(Test-RepeatedClaudeDraft ($collapsed + "`n" + $collapsed) $standard)) { throw 'Native duplicate not recognized' }
+if (Test-RepeatedClaudeDraft ($collapsed + "`n" + $collapsed.Replace('abcdef','abcde0')) $standard) {
+    throw 'Accepted a different native label'
+}
 """
         subprocess.run(
             [shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command", script],

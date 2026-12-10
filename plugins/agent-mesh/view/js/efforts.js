@@ -16,6 +16,25 @@ const fields = {
 const byId = (id) => document.getElementById(id);
 const local = (zh, en) => getLang() === "zh" ? zh : en;
 
+function effortArgs(provider, mode) {
+  return provider === "claude_desktop"
+    ? {provider, desktop_mode: mode || byId("claude_desktop-mode").value}
+    : {provider};
+}
+
+function catalogKey({provider, desktop_mode}) {
+  return desktop_mode ? provider + ":" + desktop_mode : provider;
+}
+
+export function syncClaudeModes() {
+  const code = byId("claude_desktop-mode").value === "code";
+  const reply = byId("claude_desktop-reply-mode");
+  if (code) reply.value = "native";
+  reply.disabled = code;
+  byId("claude_desktop-reply-hint").textContent = t(code ? "desktop_code_hint"
+    : reply.value === "mcp" ? "desktop_chat_mcp_hint" : "desktop_chat_native_hint");
+}
+
 export function desktopModel(type) {
   const selected = byId(type + "-model").value;
   return selected === "__custom__" ? byId(type + "-custom-model").value.trim() : selected;
@@ -27,7 +46,7 @@ export function desktopEffort(type) {
 }
 
 export function populateDesktopSettings(type, model, level) {
-  const catalog = catalogs[type] || {};
+  const catalog = catalogs[catalogKey(effortArgs(type))] || {};
   const models = Object.keys(catalog.models || {});
   const select = byId(type + "-model");
   select.replaceChildren(el("option", {value: ""}, t("desktop_follow")));
@@ -56,10 +75,15 @@ export async function loadEfforts(refresh = false) {
   await Promise.all(Object.keys(fields).map(async (provider) => {
     if (isExternalDesktop(provider)) {
       // The explicit per-app scan below is the only action that may operate its menus.
-      if (!catalogs[provider]) {
-        const cached = await callTool("mesh_list_efforts", {provider, refresh: false}).catch(() => ({}));
-        catalogs[provider] ??= cached;
-      }
+      const modes = provider === "claude_desktop" ? ["code", "chat"] : [null];
+      await Promise.all(modes.map(async mode => {
+        const args = effortArgs(provider, mode);
+        const key = catalogKey(args);
+        if (!catalogs[key]) {
+          const cached = await callTool("mesh_list_efforts", {...args, refresh: false}).catch(() => ({}));
+          catalogs[key] ??= cached;
+        }
+      }));
     } else {
       catalogs[provider] = await callTool("mesh_list_efforts", {provider, refresh});
     }
@@ -106,7 +130,7 @@ export function syncApiCollaboratorEffort(profile, preferred = "") {
 export function syncEffort(provider, preferred) {
   const field = byId(fields[provider][1]);
   const model = selectedModel(provider);
-  const data = catalogs[provider] || {};
+  const data = catalogs[catalogKey(effortArgs(provider))] || {};
   const configured = Object.hasOwn(data.models || {}, model) ? data.models[model] : null;
   const levels = configured ? Object.keys(configured) : (data.suggested || []);
   const previous = preferred === undefined ? field.value : preferred;
@@ -129,6 +153,11 @@ export function syncEffort(provider, preferred) {
 }
 
 export function bindEffortEditors() {
+  byId("claude_desktop-mode").addEventListener("change", () => {
+    syncClaudeModes();
+    populateDesktopSettings("claude_desktop", "", "");
+  });
+  byId("claude_desktop-reply-mode").addEventListener("change", syncClaudeModes);
   for (const [provider, [modelId, effortId]] of Object.entries(fields)) {
     const select = byId(effortId);
     const details = el("details");
@@ -151,11 +180,15 @@ export function bindEffortEditors() {
       const scan = byId(provider + "-scan");
       scan.addEventListener("click", () => withBusy(scan, async () => {
         byId(provider + "-scan-status").textContent = t("scanning_btn");
+        const args = effortArgs(provider);
+        const key = catalogKey(args);
         try {
-          catalogs[provider] = await callTool("mesh_list_efforts", {provider, refresh: true});
+          catalogs[key] = await callTool("mesh_list_efforts", {...args, refresh: true});
         } finally {
-          const selected = desktopModel(provider) || byId(modelId).value;
-          populateDesktopSettings(provider, selected, desktopEffort(provider));
+          if (catalogKey(effortArgs(provider)) === key) {
+            const selected = desktopModel(provider) || byId(modelId).value;
+            populateDesktopSettings(provider, selected, desktopEffort(provider));
+          }
         }
       }));
       byId(provider + "-custom-model").addEventListener("input", () => syncEffort(provider, ""));
@@ -178,9 +211,11 @@ export function bindEffortEditors() {
         }
         levels[key] = parts[1] || (provider === "antigravity" ? "" : key);
       }
-      await callTool("mesh_save_efforts", {provider, model, levels});
-      catalogs[provider] = await callTool("mesh_list_efforts", {provider});
-      syncEffort(provider);
+      const args = effortArgs(provider);
+      const key = catalogKey(args);
+      await callTool("mesh_save_efforts", {...args, model, levels});
+      catalogs[key] = await callTool("mesh_list_efforts", args);
+      if (catalogKey(effortArgs(provider)) === key) syncEffort(provider);
       details.open = false;
     }));
   }

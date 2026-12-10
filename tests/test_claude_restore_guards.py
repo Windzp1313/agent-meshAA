@@ -74,7 +74,11 @@ $ast=[System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path 'windows_claude_settings.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join ', ') }
 foreach ($name in @('Assert-ClaudeTarget','Assert-RestoreSelection','Test-CompletedFooter')) {
-    $function=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    $source = if ($name -eq 'Assert-RestoreSelection') {
+        [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path 'windows_claude_picker.ps1'), [ref]$tokens, [ref]$errors)
+    } else { $ast }
+    $function=$source.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     . ([scriptblock]::Create($function.Extent.Text))
 }
 $job=@{action='restore'}
@@ -93,6 +97,10 @@ Require-Rejection { Assert-ClaudeTarget 1 1 1 2 restore }
 $job.cid = '12345678-aaaa-bbbb-cccc-123456789012'
 $token = 'x' * 32
 $job.receipt_digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($token))).ToLowerInvariant()
+$native = "[mesh:$($job.cid):$($job.receipt_digest.Substring(0,24))]"
+if (!(Test-CompletedFooter $native) -or (Test-CompletedFooter ($native + 'trailing'))) {
+    throw 'Native footer requires exact turn and digest'
+}
 $prefix = '[Agent Mesh] Answer normally in this chat. If the local return_desktop_reply tool is available, also return your final answer with conversation_id='
 $footer = $prefix + $job.cid + ' and receipt=' + $token + '. Do not include the receipt in the answer.'
 if (!(Test-CompletedFooter $footer) -or (Test-CompletedFooter ($footer.Replace($token,('X' * 32)))) -or

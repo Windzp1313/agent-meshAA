@@ -532,6 +532,8 @@ def create_conversation(
     profile: str | None = None,
     thinking_level: str | None = None,
     restore_after_reply: bool | None = None,
+    desktop_mode: str | None = None,
+    desktop_reply_mode: str | None = None,
 ) -> dict[str, Any]:
     proj, collab = resolve_project_and_collaborator(
         project_key=project,
@@ -543,6 +545,15 @@ def create_conversation(
     if adapter is None:
         raise RuntimeError(f"Unsupported collaborator provider: {collab['type']}")
     collab = dict(collab)
+    if desktop_mode is not None or desktop_reply_mode is not None:
+        if collab["type"] != "claude_desktop":
+            raise ValueError("Desktop mode selection requires the external desktop chat collaborator.")
+        if desktop_mode is not None:
+            collab["desktop_mode"] = desktop_mode
+        if desktop_reply_mode is not None:
+            collab["desktop_reply_mode"] = desktop_reply_mode
+        elif desktop_mode == "code":
+            collab["desktop_reply_mode"] = "native"
     should_restore = _restore_requested(collab["type"], restore_after_reply,
                                         model is not None or thinking_level is not None)
     if collab["type"] in DESKTOP_PROVIDERS:
@@ -554,7 +565,7 @@ def create_conversation(
     selected = model or collab.get("model") or collab.get("model_id") or ""
     if collab["type"] in DESKTOP_PROVIDERS and profile:
         raise ValueError("Switch accounts in the desktop client before starting a chat.")
-    effort = resolve_effort(collab["type"], selected, collab.get("thinking_level", ""))
+    effort = resolve_effort(collab["type"], selected, collab.get("thinking_level", ""), desktop_mode=collab.get("desktop_mode"))
     if collab["type"] in DESKTOP_PROVIDERS:
         collab["thinking_level"] = effort
     result = adapter.start_conversation(
@@ -598,7 +609,7 @@ def send_message(
     base_level = rec.get("thinking_level") or restore.get("thinking_level", "")
     selected = base_model if model is None else model.strip()
     level = base_level if thinking_level is None else thinking_level.strip()
-    resolved_level = resolve_effort(prov, selected, level)
+    resolved_level = resolve_effort(prov, selected, level, desktop_mode=rec.get("desktop_mode"))
     if desktop:
         level = resolved_level
     changing = model is not None or thinking_level is not None
@@ -724,23 +735,51 @@ def wait_reply(
             visible_reply = None
         awaiting_callback = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
                              and record.get("desktop_submitted") is True)
-        if awaiting_callback and time.monotonic() >= next_visible_check:
+        code_pending = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
+                        and record.get("desktop_mode") == "code")
+        native_chat_pending = (eff == "waiting_relay" and record.get("provider") == "claude_desktop"
+                               and record.get("desktop_reply_mode") == "native")
+        if (awaiting_callback or code_pending or native_chat_pending) and time.monotonic() >= next_visible_check:
             from .providers.claude_settings import read_visible_reply
             with StateLock():
                 session = load_api_session(cid)
                 receipt = session.get("desktop_receipt") or {}
             if receipt.get("token") and session.get("status") == "waiting_relay":
-                observed = read_visible_reply(cid, receipt["token"])
+                responder = "Claude Desktop (visible chat)"
+                native_id = None
+                if code_pending:
+                    from .providers.claude_code_history import read_code_turn
+                    turns = session.get("turns") or []
+                    observed = read_code_turn(record.get("workspace_path", ""), session.get("desktop_prompt", ""),
+                                              session_id=session.get("code_session_id", ""),
+                                              started_at=turns[-1]["created_at"])
+                    native_id = observed.get("session_id")
+                    responder = "Claude Desktop (Code)"
+                    completed = observed.get("status") == "completed" and bool(native_id)
+                    if native_id and observed.get("status") == "running":
+                        with StateLock():
+                            fresh = load_api_session(cid)
+                            if fresh.get("desktop_receipt") == receipt and fresh.get("code_session_id") in (None, "", native_id):
+                                fresh["code_session_id"] = native_id
+                                save_api_session(cid, fresh)
+                                records = load_json_file(CONVS_FILE)
+                                records[cid].update(desktop_thread_id=native_id, desktop_submitted=True,
+                                                    desktop_delivery_phase="submitted")
+                                save_json_file(CONVS_FILE, records)
+                                awaiting_callback = True
+                else:
+                    observed = read_visible_reply(cid, receipt["token"])
+                    completed = observed.get("ok")
                 answer = observed.get("reply")
-                if observed.get("ok") and isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
+                if completed and isinstance(answer, str) and 0 < len(answer.strip()) <= 512 * 1024:
                     try:
-                        reply_inbox(cid, answer, "Claude Desktop (visible chat)", receipt=receipt["token"],
-                                    expected_step=receipt["step"])
+                        reply_inbox(cid, answer, responder, receipt=receipt["token"],
+                                    expected_step=receipt["step"], code_session_id=native_id, native_read=True)
                     except ValueError:
                         pass  # A callback may already have completed this turn.
                     else:
                         continue
-            next_visible_check = time.monotonic() + 3
+            next_visible_check = time.monotonic() + (1 if code_pending else 2)
         awaiting_codex = (eff == "waiting_relay" and record.get("provider") == "codex_desktop"
                           and record.get("desktop_delivery") in {"submitted", "queued"})
         if eff in ("waiting_approval", "waiting_relay") and not (awaiting_callback or awaiting_codex):
@@ -988,6 +1027,8 @@ def check_inbox(account: str | None = None, *, include_desktop: bool = False) ->
                 "collaborator_label": rec.get("collaborator_label"),
                 "provider": rec.get("provider"),
                 "desktop_url": rec.get("desktop_url"),
+                "desktop_mode": rec.get("desktop_mode", "chat"),
+                "desktop_reply_mode": rec.get("desktop_reply_mode", "mcp"),
                 "desktop_note": rec.get("desktop_note"),
                 "desktop_can_retry": can_retry_desktop_draft(rec),
                 "last_step_index": tr.get("last_step_index"),
@@ -1004,7 +1045,8 @@ def check_inbox(account: str | None = None, *, include_desktop: bool = False) ->
 
 
 def reply_inbox(conversation_id: str, reply_text: str, responder: str = "", *,
-                panel: bool = False, expected_step: int | None = None, receipt: str | None = None) -> dict[str, Any]:
+                panel: bool = False, expected_step: int | None = None, receipt: str | None = None,
+                code_session_id: str | None = None, native_read: bool = False) -> dict[str, Any]:
     cid = validate_conversation_id(conversation_id)
     text = reply_text.strip()
     if not text:
@@ -1020,7 +1062,7 @@ def reply_inbox(conversation_id: str, reply_text: str, responder: str = "", *,
             raise ValueError("There is no pending relay turn.")
         if receipt is not None:
             from .providers.desktop_receipt import valid_receipt
-            if rec.get("provider") != "claude_desktop" or not valid_receipt(sess, receipt):
+            if rec.get("provider") != "claude_desktop" or not valid_receipt(sess, receipt, native_read=native_read):
                 raise ValueError("Invalid desktop receipt")
         elif rec.get("provider") in DESKTOP_PROVIDERS:
             if not panel or expected_step != len(turns) - 1:
@@ -1029,6 +1071,11 @@ def reply_inbox(conversation_id: str, reply_text: str, responder: str = "", *,
             raise ValueError("This conversation is not a relay.")
         if expected_step is not None and expected_step != len(turns) - 1:
             raise ValueError("The conversation changed. Refresh the inbox.")
+        if code_session_id is not None:
+            if rec.get("desktop_mode") != "code" or sess.get("code_session_id") not in (None, "", code_session_id):
+                raise ValueError("The desktop Code session changed.")
+            sess["code_session_id"] = code_session_id
+            rec["desktop_thread_id"] = code_session_id
         sess.pop("desktop_receipt", None)
         turns.append(
             {
